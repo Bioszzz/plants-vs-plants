@@ -14,7 +14,7 @@
 
 const $ = (id) => document.getElementById(id);
 const LABEL = { idle: '未开局', waiting: '等人连接', playing: '对局中', ended: '已结束' };
-const CACHE_KEY = 'pvp.lab.v1';
+const CACHE_NS = 'lab';   // 【2026-12-02】落 .cache/options.json，不再是 localStorage
 
 let RULE_OPTIONS = [];
 let STATUS = { state: 'idle' };
@@ -23,11 +23,10 @@ let polling = false;
 
 /* ---------- 缓存：上次配的参数/名字/规则 ---------- */
 function loadCache() {
-  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') || {}; }
-  catch (e) { return {}; }
+  return optGet(CACHE_NS);
 }
 function saveCache(obj) {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(obj)); } catch (e) {}
+  optSet(CACHE_NS, obj);
 }
 function int(v, d) {
   const n = parseInt(v, 10);
@@ -144,6 +143,17 @@ function renderSeats(seats) {
         (on ? '已连接' : '未连接') + '</span>' +
       '</div>';
   }).join('');
+  // ★ 安卓壳（POC）里没有系统浏览器：target=_blank 点下去什么都不发生，
+  //   用户看到的就是"座位链接点了没反应"。壳注入了 NativeBridge.openSeatUrl，
+  //   有它就开壳内标签；PC 版没有这个对象，照旧走 target=_blank。
+  box.onclick = (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a.seat-url') : null;
+    if (!a) return;
+    if (window.NativeBridge && NativeBridge.openSeatUrl) {
+      e.preventDefault();
+      NativeBridge.openSeatUrl(a.getAttribute('href'));
+    }
+  };
 }
 
 /* ---------- 状态 ---------- */

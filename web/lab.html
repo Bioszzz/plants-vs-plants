@@ -18,6 +18,8 @@
     <div class="meta">
       <span id="state-chip" class="chip">未开局</span>
       <span id="cfg-chip" class="chip">—</span>
+      <!-- 【v0.78】退出试玩台：所有座位的本地客户端一起关 -->
+      <button id="btn-exit" class="chip danger" data-msg="退出试玩台？&#10;&#10;所有座位的本地客户端会一起关掉，没打完的局就没了。">■ 退出</button>
     </div>
   </header>
 
@@ -53,13 +55,13 @@
 
     <!-- 【v0.76】录像落盘开关。★ 分清楚两件事：
          · 内存里的录制【永远开着】—— 回退、座位页的「⭳ 录像」都依赖它，关不掉；
-         · 这个勾选框只管"打完自动存进 对局录像/ 目录"。
+         · 这个勾选框只管"打完自动存进 .userdata/对局录像/ 目录"。
          所以关掉它不会让任何功能失效，只是不自动留文件。 -->
     <label class="rulecheck" style="margin-top:12px">
       <input type="checkbox" id="f-record" checked>
       <div class="rule-text">
         <span class="rule-name">自动保存对局录像</span>
-        <span class="rule-desc">每局打完自动存进 对局录像/（一份几 KB）。
+        <span class="rule-desc">每局打完自动存进 .userdata/对局录像/（一份几 KB）。
           关掉也随时能用座位页的「⭳ 录像」手动导；回退不受影响。</span>
       </div>
     </label>
@@ -103,6 +105,8 @@
   </section>
 
 </div>
+<script src="options.js"></script>
 <script src="lab.js"></script>
+<script src="exit.js"></script>
 </body>
 </html>

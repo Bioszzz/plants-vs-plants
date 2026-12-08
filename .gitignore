@@ -1,5 +1,9 @@
 __pycache__/
 *.py[cod]
+# 【2026-12-02】用户数据两个隐藏目录（与主 .gitignore 同一件事，两边都要改）
+.userdata/
+.cache/
 names.json
+对局录像/
 dist/
 .vscode/

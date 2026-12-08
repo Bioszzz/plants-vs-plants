@@ -798,6 +798,18 @@ class Teams:
             out.setdefault(self.find(i), []).append(i)
         return out
 
+    def reset(self):
+        """【v0.81】把所有人打回"各自成队" —— 132 岩浆番石榴的[消除队友双锁]。
+
+        ★ 为什么是整体重置、而不是"拆掉某几条边"：并查集只记"谁和谁同队"，
+          不记"这条边是哪次连接连的"，单拆一条在结构上就做不到；
+          而卡面要的恰恰是【场上所有】双锁一起消除 —— 全清 = 重建。
+        ★ 只动 _parent，其余状态（丝瓜万岁那本"来源账"）不动：它记的是
+          "某层是从谁那来的"，与"此刻是不是队友"无关，下次 connect 照样能清。
+        """
+        for i in list(self._parent):
+            self._parent[i] = i
+
 
 # ==========================================================
 # 【v0.76】回放包的答案编解码
@@ -2321,7 +2333,7 @@ class Game:
             self._declare_splash_cat()     # 批 6  溅射 · 猫尾草
             self._declare_flash()          # 批 7  [闪电一击]
             self._declare_cut()            # 批 8  消除 / 废除（刀）
-            self._declare_named()          # 批 9  点名群攻（玉米爆裂弹 · 火龙果）
+            self._declare_named()          # 批 9  植之控伤（玉米爆裂弹 · 火龙果）
         finally:
             while self._quiet_stack:
                 self._batch_end()
@@ -2757,7 +2769,7 @@ class Game:
                  and getattr(p.field.spec, "named_hit", ())]
         if not named:
             return
-        self._batch_start("—— 点名群攻（玉米爆裂弹 · 火龙果）——")
+        self._batch_start("—— 植之控伤（玉米爆裂弹 · 火龙果）——")
         qs, askers = [], []
         for p in named:
             spec = p.field.spec
@@ -5219,7 +5231,7 @@ class Game:
                                    and p.field is not None])
 
     def _apply_effects_phase(self, kind):
-        """【2026-10-25】场末的四步"施加"：kind = assist / defense / fire / layer。
+        """【2026-10-25】场末的"施加"步：kind = assist / unlink / defense / massdef / fire / layer。
 
         ★★ 为什么单独成步、而且排在【一切攻击】之前：
           用户 2026-10-25："有防御收益的结算，当然一定要放在攻击结算之前，
@@ -5273,6 +5285,30 @@ class Game:
                          "（现有防 %d，其中辅助防 %d）"
                          % (p.tag, spec.name, target.tag, spec.aux_def_gain,
                             target.field.fang, target.field.fang_aux))
+        elif kind == "unlink":
+            # 【v0.81】132 岩浆番石榴：消除场上所有[队友双锁] = 并查集重置，不可选。
+            #   ★ 位置（结算 8a）：紧跟【辅助防】之后、一切攻击之前。
+            #     · 必须在攻击之前：死者种子按【队友】分池（瓜分），锁没拆，
+            #       种子会流进番茄那条链 —— 这是唯一会改结果的约束。
+            #     · 为什么放在辅助防之后：番茄那 +9 在辅助防那一步才落地，
+            #       排在它后面就不存在"记账了、还没发就被拆"的争议（已结算不回滚）。
+            for p in self._appliers():
+                spec = p.field.spec
+                if not getattr(spec, "unlink_all", False):
+                    continue
+                alive = [q for q in self.players if q.alive]
+                before = self.team_groups()
+                if len(before) >= len(alive):
+                    self.say("  ◆ %s 的【%s】→ 消除场上所有[队友双锁]："
+                             "此刻本来就人各一队，无锁可拆"
+                             % (p.tag, spec.name))
+                    continue
+                names = "、".join("+".join(q.tag for q in g)
+                                 for g in before if len(g) > 1)
+                self.teams.reset()
+                self.say("  ◆ %s 的【%s】→ 消除场上所有[队友双锁]：%s → 全场各自成队"
+                         "（拆掉 %d 条链；已结算的 +辅助防 不回滚）"
+                         % (p.tag, spec.name, names, len(before) - len(alive)))
         elif kind == "defense":
             for p in self._appliers():
                 spec = p.field.spec
@@ -5733,7 +5769,10 @@ class Game:
         # 【v0.74】新增 "massdef"（群体减防，163 火西瓜）——
         #   ★ 位置：防御收益【之后】、火种 / 噬魂 / 一切攻击【之前】。
         #     它改的是"有效防御"，而噬魂的门槛和普攻的削防都读这个数，晚一步全错。
-        for _stage in ("assist", "defense", "massdef", "fire", "layer"):
+        # 【v0.81】新增 "unlink"（拆锁，132 岩浆番石榴）——
+        #   ★ 位置：辅助防【之后】、一切攻击【之前】。辅助防之后是为了让番茄那 +9
+        #     已经落地（已结算不回滚）；攻击之前是硬约束（瓜分按队友分池）。
+        for _stage in ("assist", "unlink", "defense", "massdef", "fire", "layer"):
             self._hook_pass(_stage)
             self._feedback_pass(_stage)
             self._apply_effects_phase(_stage)

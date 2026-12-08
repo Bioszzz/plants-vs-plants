@@ -17,21 +17,20 @@ let savedAt = 0;      // 【v0.43】上次点「确定」的时间，用来给�
 /* ---------- 【v0.49】可选规则集 ----------
    数据来源 = netserver 的 status.rule_options（= plants_data.RULE_OPTIONS），
    勾选框由它【动态生成】；加一条规则只改数据层，这里不用动。
-   勾选状态缓存在浏览器 localStorage，下次打开控制台自动带出。
+   勾选状态落 <项目>/.cache/options.json（见 options.js），下次打开控制台自动带出。
 
    ★ 缓存存布尔、不存 rules 值：将来 on/off 改了，缓存照样能用。
    ★ 与「服务端已保存的设置」怎么共存：只有服务端那份【偏离默认】时才覆盖
      勾选框（见 applyStatus 里的 rules_default 判断）—— 否则会拿"全默认"
      把房主上次的勾选冲掉。 */
 let RULE_OPTIONS = [];
-const RULE_CACHE_KEY = 'pvp.rules.v1';
+const RULE_NS = 'rules';
 
 function loadRuleCache() {
-  try { return JSON.parse(localStorage.getItem(RULE_CACHE_KEY) || '{}') || {}; }
-  catch (e) { return {}; }
+  return optGet(RULE_NS);
 }
 function saveRuleCache(obj) {
-  try { localStorage.setItem(RULE_CACHE_KEY, JSON.stringify(obj)); } catch (e) {}
+  optSet(RULE_NS, obj);
 }
 
 function ensureRuleBox(opts) {
@@ -365,6 +364,61 @@ function post(url, body) {
     body: JSON.stringify(body)
   }).then(r => r.json()).catch(e => ({ ok: false, err: '请求失败：' + e }));
 }
+
+/* ---------- 【云服务模式】 ----------
+   服务器地址落 .cache/options.json（换云只改一次）；密码只留在输入框，不缓存。 */
+const CLOUD_NS = 'cloud';
+
+function loadCloudServer() {
+  return optGet(CLOUD_NS).server || '';
+}
+function applyCloud(st) {
+  st = st || {};
+  $('c-start').disabled = !!st.on;
+  $('c-stop').disabled = !st.on;
+  $('c-copy').disabled = !st.on;
+  $('c-addr').textContent = st.on && st.address ? ('发给同学：' + st.address) : '';
+  if (st.err) $('c-msg').textContent = st.err;
+}
+function loadCloudStatus() {
+  fetch('/api/cloud/status').then(r => r.json()).then(applyCloud).catch(() => {});
+}
+
+$('c-server').value = loadCloudServer();
+loadCloudStatus();
+
+$('c-start').onclick = () => {
+  const server = $('c-server').value.trim();
+  const password = $('c-pass').value;
+  $('c-msg').textContent = '正在向云申请端口并建隧道……';
+  $('c-start').disabled = true;
+  post('/api/cloud/start', { server: server, password: password }).then(d => {
+    $('c-pass').value = '';              // 密码用完即清，不留在页面上
+    if (d.ok) {
+      optSet(CLOUD_NS, { server: server });
+      $('c-msg').textContent = '';
+    } else {
+      $('c-msg').textContent = d.err || '开云房失败';
+    }
+    applyCloud(d.cloud || {});
+  });
+};
+
+$('c-stop').onclick = () => {
+  $('c-stop').disabled = true;
+  post('/api/cloud/stop', {}).then(d => { applyCloud(d.status || {}); });
+};
+
+$('c-copy').onclick = () => {
+  const addr = $('c-addr').textContent.replace(/^发给同学：/, '');
+  if (!addr) return;
+  const done = () => { $('c-msg').textContent = '已复制：' + addr; };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(addr).then(done).catch(() => { $('c-msg').textContent = addr; });
+  } else {
+    $('c-msg').textContent = addr;       // 老浏览器：直接显示让人手抄
+  }
+};
 
 /* ---------- 场面（和网页客户端同一套排版）---------- */
 function renderBoard(st) {

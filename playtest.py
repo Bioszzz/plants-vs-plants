@@ -49,6 +49,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import netserver                      # ConsoleBus / Room：服务端那一半直接复用
+import paths                          # 【2026-12-02】选项缓存落 .cache/options.json
 import webui                          # Bus / Bridge / Handler：客户端那一半直接复用
 from netserver import ConsoleBus, Room
 from plants_data import normalize_rules
@@ -560,10 +561,32 @@ class LabHandler(BaseHTTPRequestHandler):
             return self._file("lab.html")
         if path == "/lab.js":
             return self._file("lab.js")
+        if path == "/options.js":
+            return self._file("options.js")
+        if path == "/exit.js":
+            # 【v0.78】服务自退出按钮的共用逻辑（四个页面同一份文件）
+            return self._file("exit.js")
         if path == "/style.css":
             return self._file("style.css")
         if path == "/api/lab/status":
             return self._json(self.lab.status())
+        if path == "/api/lab/seats":
+            # 【v0.79】给安卓壳的轻量接口：只要座位表，不要整份房间状态。
+            #   ★ 手机上 open_seat_tabs 的 webbrowser.open 是静默失败的（没有系统
+            #     浏览器），所以"开局自动弹出 N 个客户端"这件事只能由壳自己做：
+            #     壳轮询这里，看到 busy 从 0 变 1 就给每个座位开一个标签页。
+            return self._json({
+                "ok": True,
+                "busy": self.lab.room.state in ("waiting", "playing"),
+                "seats": [{"idx": s.idx, "name": s.name, "port": s.port,
+                           "url": s.url(),
+                           "connected": bool(s.bridge.status().get("connected"))}
+                          for s in self.lab.seats],
+            })
+        if path == "/api/options":
+            # 【2026-12-02】试玩台的勾选项也落 .cache/options.json
+            ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
+            return self._json({"ok": True, "data": paths.load_options(ns)})
         # 【v0.76】可选录像列表（"从录像续玩"用）。只给名字/大小/时间，够选就行。
         if path == "/api/lab/replays":
             import replay as _replay
@@ -596,7 +619,34 @@ class LabHandler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?")[0]
+        # 【v0.78】服务自退出：页面「退出试玩台」按钮打到这里。
+        #   只停本实例；各座位的本地客户端由 main 的 finally 收尾（lab.stop / s.close）。
+        if path == "/__exit":
+            return self._exit_self()
         body = self._read_json()
+
+        if path == "/api/options":
+            ns = body.get("ns")
+            if not isinstance(ns, str) or not ns:
+                return self._json({"ok": False, "err": "缺少 ns"})
+            ok = paths.save_options(ns, body.get("data"))
+            return self._json({"ok": ok,
+                               "err": None if ok else "写 .cache/options.json 失败"})
+
+        if path == "/api/crash":
+            # 【2026-12-02】安卓壳把崩溃原文交给网页，网页 POST 到这里，
+            # 由能写文件的 Python 服务落进 .cache/crash.log（SSH 可读）。
+            text = str(body.get("text") or "")[:4000]
+            if not text:
+                return self._json({"ok": False, "err": "空内容"})
+            try:
+                import paths
+                os.makedirs(os.path.dirname(paths.CRASH_LOG), exist_ok=True)
+                with open(paths.CRASH_LOG, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(text.rstrip() + "\n")
+                return self._json({"ok": True})
+            except OSError as e:
+                return self._json({"ok": False, "err": str(e)})
 
         if path == "/api/lab/start":
             # 【v0.76】replay = 录像文件名（可只写片段）；给了就"从那儿续玩"。
@@ -649,6 +699,21 @@ class LabHandler(BaseHTTPRequestHandler):
             return json.loads(self.rfile.read(n).decode("utf-8"))
         except ValueError:
             return {}
+
+    def _exit_self(self):
+        """停自己：延时线程里 shutdown，再 server_close 放端口（进程不退时 OS 不回收）。"""
+        server = self.server
+
+        def _later():
+            time.sleep(0.2)
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+
+        threading.Thread(target=_later, daemon=True).start()
+        return self._json({"ok": True})
 
     def _json(self, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -749,8 +814,8 @@ def pick_port(preferred):
     return None
 
 
-def main():
-    opt = parse_args(sys.argv[1:])
+def main(argv=None):
+    opt = parse_args(sys.argv[1:] if argv is None else argv)
     if opt is None:
         return 1
     if not os.path.isfile(os.path.join(WEB_DIR, "lab.html")):
@@ -760,6 +825,7 @@ def main():
     port = pick_port(opt["port"])
     if port is None:
         return 1
+    paths.write_port("lab", port)     # 安卓壳读回真实端口（被占会后移）
 
     lab = Lab()
     LabHandler.lab = lab

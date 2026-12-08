@@ -77,6 +77,22 @@ body {
 }
 .chip.me { color: var(--green); border-color: var(--green-dim); }
 
+/* 【v0.78】服务自退出按钮 —— 四个页面共用（逻辑在 exit.js，只有 data-msg 不同）。
+   ★ 必须自己补 font-family 和 cursor：图鉴顶栏的 id 是 codex-top，
+     够不着上面 #topbar button.chip 那条"按钮通则"，不补就显示成默认按钮字体。
+   ★ hover 用带 id 的选择器：否则输给 #topbar button.chip:hover 的灰绿色。 */
+.chip.danger {
+  font-family: inherit; cursor: pointer;
+  color: var(--danger); border-color: #6d3636;
+  transition: color .12s, border-color .12s, background .12s;
+}
+#topbar button.chip.danger:hover,
+#codex-top button.chip.danger:hover {
+  color: #ff8a8a; border-color: var(--danger); background: rgba(224, 90, 90, .12);
+}
+#topbar button.chip.danger:disabled,
+#codex-top button.chip.danger:disabled { opacity: .45; cursor: default; }
+
 /* ---------- 通用面板 ---------- */
 .panel {
   background: var(--panel);

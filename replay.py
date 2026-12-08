@@ -18,7 +18,7 @@
     python replay.py                    # 重放最新一局
     python replay.py --list             # 看看有哪些录像
     python replay.py 2248               # 名字里带 2248 的那份（片段匹配）
-    python replay.py 对局录像/xxx.json   # 完整路径当然也行
+    python replay.py .userdata/对局录像/xxx.json   # 完整路径当然也行
     python replay.py --out 战报.txt      # 战报写文件（不刷屏）
     python replay.py --verify 原战报.txt # 重放并与原战报逐字比对
 """
@@ -30,6 +30,7 @@ import sys
 import time
 
 import engine
+import paths
 from engine import Game, Controller, PENDING, answer_in
 
 
@@ -280,11 +281,11 @@ def truncate_record(game, target):
 
 
 def save_to_library(data):
-    """把一份录像存进 `对局录像/`，返回文件名（不含目录）。
+    """把一份录像存进 `.userdata/对局录像/`，返回文件名（不含目录）。
 
     ★ 为什么不用浏览器下载：玩家的下载目录里堆一堆
       `对局录像_20261115_2248.json`，想重放还得自己拼相对路径。
-      直接落到项目的 对局录像/ 里，`python replay.py` 不带参数就能放最新那份。
+      直接落到项目的 .userdata/对局录像/ 里，`python replay.py` 不带参数就能放最新那份。
     """
     if not os.path.isdir(REPLAY_DIR):
         os.makedirs(REPLAY_DIR)
@@ -304,7 +305,7 @@ def save_to_library(data):
 # ----------------------------------------------------------
 USAGE = __doc__.split("用法：", 1)[1] if "用法：" in __doc__ else ""
 
-REPLAY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "对局录像")
+REPLAY_DIR = paths.REPLAY_DIR   # 【2026-12-02】移到 .userdata/，集中定义在 paths.py
 
 
 def find_replays():
@@ -334,7 +335,7 @@ def find_replays():
 def resolve_path(arg):
     """把"一句人话"变成录像文件路径。
 
-    依次尝试：原样路径 → 加 .json → 在 对局录像/ 里找 → 按片段模糊匹配（新的优先）。
+    依次尝试：原样路径 → 加 .json → 在 .userdata/对局录像/ 里找 → 按片段模糊匹配（新的优先）。
     返回 (路径, None) 或 (None, 错误说明)。
     """
     if os.path.isfile(arg):
@@ -357,9 +358,9 @@ def resolve_path(arg):
 def print_list():
     items = find_replays()
     if not items:
-        print("对局录像/ 里还没有录像（打一局就会自动存一份）")
+        print(".userdata/对局录像/ 里还没有录像（打一局就会自动存一份）")
         return
-    print("对局录像/（新的在前，共 %d 份）：" % len(items))
+    print(".userdata/对局录像/（新的在前，共 %d 份）：" % len(items))
     for i, (mt, name, path) in enumerate(items, 1):
         size = os.path.getsize(path)
         print("  %2d. %-38s %6.1f KB  %s"
@@ -378,7 +379,7 @@ def main(argv):
         print(
             "导出录像的三种方式：\n"
             "  1. 网页右下角「⭳ 录像」按钮（对局中/结束后都能点）——\n"
-            "     直接存进项目的 对局录像/ 文件夹，不用去下载目录翻\n"
+            "     直接存进项目的 .userdata/对局录像/ 文件夹，不用去下载目录翻\n"
             "  2. 房主控制台同样的按钮\n"
             "  3. 命令行局加 --record 录像.json\n"
             "导出的文件就是本脚本能吃的那种，发给别人也能重放。")
@@ -407,7 +408,7 @@ def main(argv):
         done = [x for x in items if x[1] != "进行中.json"]
         pick = done[0] if done else (live[0] if live else None)
         if pick is None:
-            print("对局录像/ 里还没有录像。先打一局，或 python replay.py --list 看看。")
+            print(".userdata/对局录像/ 里还没有录像。先打一局，或 python replay.py --list 看看。")
             return 1
         path = pick[2]
         print("（没指定文件，重放最新的：%s）\n" % pick[1])

@@ -19,6 +19,8 @@
       <span id="seed-chip" class="chip">开局种子 0</span>
       <span id="round-chip" class="chip">第 0 回合</span>
       <span id="state-chip" class="chip">未开局</span>
+      <!-- 【v0.78】关闭房间：房间里所有人会被断开，确认文案必须说清 -->
+      <button id="btn-exit" class="chip danger" data-msg="关闭房间？&#10;&#10;房间里所有人会被断开，这一局作废。">■ 关闭</button>
     </div>
   </header>
 
@@ -62,6 +64,33 @@
     <div id="conn-tip" class="tip"></div>
   </section>
 
+  <!-- 【云服务模式】向云要号 + 自动建隧道，把本机的游戏端口搬到公网。
+       服务器地址存 localStorage（换服务器改一次即可）；密码【不保存】，每次手填。 -->
+  <section id="cloud" class="panel">
+    <div class="panel-title">云服务模式（让别人从公网连进来）</div>
+    <div class="host-grid">
+      <label class="field">
+        <span>云服务器地址</span>
+        <input id="c-server" type="text" placeholder="例如 121.36.111.233" inputmode="url">
+      </label>
+      <label class="field">
+        <span>SSH 密码（不保存）</span>
+        <input id="c-pass" type="password" placeholder="每次开房填一次" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <button id="c-start" class="btn primary">开云房</button>
+      <button id="c-stop" class="btn danger" disabled>关闭云房</button>
+      <button id="c-copy" class="btn" disabled>复制给同学的地址</button>
+    </div>
+    <div id="c-msg" class="tip"></div>
+    <div id="c-addr" class="saved"></div>
+    <div class="tip" style="margin-top:6px">
+      开房顺序：先在上面设好人数/端口并点「开局」，再点「开云房」。
+      服务器地址会记住，密码不会。关掉云房后号会立即归还。
+    </div>
+  </section>
+
   <section id="board" class="panel">
     <div class="panel-title">场面</div>
     <div id="players"></div>
@@ -75,6 +104,8 @@
 
 </div>
 
+<script src="options.js"></script>
 <script src="host.js"></script>
+<script src="exit.js"></script>
 </body>
 </html>

@@ -329,12 +329,13 @@ $('btn-connect').onclick = () => {
 /* ---------- 【v0.76】玩家选项 ----------
    两个勾选框，都是"我这一端"的偏好（不是房间规则 —— 规则由房主定）。
 
-     · 自动录像   → 服务端把答案序列也发给我，我在本地存一份录像到 对局录像/
+     · 自动录像   → 服务端把答案序列也发给我，我在本地存一份录像到 .userdata/对局录像/
      · 服务器友好 → 服务端不发中文战报，我本地跑引擎自己算（帮房主省带宽）
 
    ★ 勾了立刻报给后端（/api/prefs）；连上之前勾的也会记着，连接那一刻自动补报。
-   ★ 缓存在 localStorage：换局、重开页面都记得住（这是"我这个人"的偏好）。 */
-const PREFS_KEY = 'pvp.prefs.v1';
+   ★ 【2026-12-02】缓存落 <项目>/.cache/options.json（见 options.js），
+     不再是 localStorage —— 手机上那是 App 私有目录，SSH 读不到、换机不跟着走。 */
+const PREFS_NS = 'prefs';
 
 /* 【v0.77】「服务器友好」默认恒开、前端不给开关（防呆）：
      服务端只发操作，战报和场面都由本地算 —— 一局 20KB 降到 2~5KB。
@@ -343,15 +344,14 @@ const PREFS_KEY = 'pvp.prefs.v1';
 const FRIENDLY_ON = !/[?&]friendly=0(&|$)/.test(location.search);
 
 function readPrefs() {
-  let v = {};
-  try { v = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch (e) {}
+  const v = optGet(PREFS_NS);
   return { record: !!v.record, friendly: FRIENDLY_ON };
 }
 
 function pushPrefs() {
   const r = $('p-record');
   const p = { record: !!(r && r.checked), friendly: FRIENDLY_ON };
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ record: p.record })); } catch (e) {}
+  optSet(PREFS_NS, { record: p.record });   // 落盘（friendly 恒由 URL 决定，不存）
   fetch('/api/prefs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -462,8 +462,8 @@ $('btn-redo').onclick = () => {
     .finally(() => { b.disabled = false; b.textContent = '↷ 重做'; });
 };
 
-/* 【v0.76】导出本局录像 —— 直接写进项目的 对局录像/，不进浏览器的下载目录。
-   ★ 用下载的话：文件名长、还得自己拼相对路径才能重放（`python replay.py 对局录像/xxx.json`）。
+/* 【v0.76】导出本局录像 —— 直接写进项目的 .userdata/对局录像/，不进浏览器的下载目录。
+   ★ 用下载的话：文件名长、还得自己拼相对路径才能重放（`python replay.py .userdata/对局录像/xxx.json`）。
      存进对局录像之后，`python replay.py` 不带参数就放最新那份。
    对局中途也能导（导的是"到此刻为止"的输入序列，重放会停在同一个地方）。 */
 $('btn-replay').onclick = () => {
@@ -475,7 +475,7 @@ $('btn-replay').onclick = () => {
     .then(r => r.json())
     .then(j => {
       if (!j.ok) { addLog('（导出没成功：' + (j.err || '未知原因') + '）'); return; }
-      addLog('（录像已存进 对局录像/' + j.name + '　重放：python replay.py）');
+      addLog('（录像已存进 .userdata/对局录像/' + j.name + '　重放：python replay.py）');
     })
     .catch(() => addLog('（导出请求没送到服务端）'))
     .finally(() => { b.disabled = false; b.textContent = '⭳ 录像'; });

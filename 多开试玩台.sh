@@ -49,7 +49,16 @@ fi
 # ---------- 参数 ----------
 # 手机上 webbrowser 打不开任何东西（Termux 里没有可用的浏览器命令，Python 会
 # 静默返回 False），所以 Termux 下默认加 --no-browser，省掉那次注定失败的尝试。
-if [ "$#" -eq 0 ] && [ -n "${TERMUX_VERSION:-}" ]; then
+# 【2026-12-02】安卓壳通过 PVP_PORT 指定端口
+if [ -n "${PVP_PORT:-}" ]; then
+    set -- --port "$PVP_PORT" "$@"
+fi
+
+# ★ 不能用 "$# -eq 0" 判断：上面的 PVP_PORT 已经把 $# 变成 1，
+#   那样 Termux 下就不加 --no-browser，会去弹一个壳里没用的外部浏览器。
+_has_args=0
+for _a in "$@"; do _has_args=1; break; done
+if [ "$_has_args" -eq 0 ] && [ -n "${TERMUX_VERSION:-}" ]; then
     set -- --no-browser
 fi
 

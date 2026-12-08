@@ -36,6 +36,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import netproto
+import paths
 from bots import BotController
 from engine import Controller, Game, Observer, PENDING, UndoRequest, RedoRequest
 from replay import HybridController, ReplayError
@@ -539,7 +540,7 @@ class Room:
                 pass
 
     def _save_replay(self, game, running=False):
-        """把这一局的录像写到 `对局录像/`，返回文件名（失败返回 None）。
+        """把这一局的录像写到 `.userdata/对局录像/`，返回文件名（失败返回 None）。
 
         running=False（局末）：写 `20261115_2050_2人局.json`，并删掉「进行中.json」。
         running=True （每回合）：覆盖写 `进行中.json`，**不播报**。
@@ -555,8 +556,7 @@ class Room:
             data = game.replay_dict()
             if not data:
                 return None
-            here = os.path.dirname(os.path.abspath(__file__))
-            d = os.path.join(here, "对局录像")
+            d = paths.REPLAY_DIR
             if not os.path.isdir(d):
                 os.makedirs(d)
             if running:
@@ -573,7 +573,7 @@ class Room:
                 os.remove(os.path.join(d, "进行中.json"))
             except OSError:
                 pass
-            self.bus.emit("—— 本局录像已保存：对局录像/%s（重放：python replay.py 对局录像/%s）——"
+            self.bus.emit("—— 本局录像已保存：.userdata/对局录像/%s（重放：python replay.py %s）——"
                           % (nm, nm))
             return nm
         except Exception as e:      # noqa: BLE001 —— 录像失败绝不能影响对局本身
@@ -1245,6 +1245,11 @@ MIME = {".html": "text/html; charset=utf-8",
         ".png": "image/png"}
 
 
+# 【v0.78】控制台页「关闭房间」按钮用：置位后 main 的等待循环退出。
+#   ★ 不能用 os._exit —— 安卓 POC 里整个进程还挂着别的服务实例。
+_STOP = threading.Event()
+
+
 class ConsoleHandler(BaseHTTPRequestHandler):
     """房主控制台的接口。页面本身是 web/host.html（复用同一套 style.css）。"""
 
@@ -1270,10 +1275,23 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._file("host.html")
         if path == "/host.js":
             return self._file("host.js")
+        if path == "/options.js":
+            return self._file("options.js")
+        if path == "/exit.js":
+            # 【v0.78】服务自退出按钮的共用逻辑（四个页面同一份文件）
+            return self._file("exit.js")
         if path == "/style.css":
             return self._file("style.css")
         if path == "/api/host/status":
             return self._json(self.room.status())
+        if path == "/api/options":
+            # 【2026-12-02】控制台的勾选项落 .cache/options.json（与玩家页共用一份）
+            ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
+            return self._json({"ok": True, "data": paths.load_options(ns)})
+        # 【云服务模式】云房间状态（地址 / 是否已开）
+        if path == "/api/cloud/status":
+            import cloud_mode
+            return self._json(cloud_mode.ROOM.status())
         # 【v0.76】导出这一局的录像（回放包）。前端拿到后自己存成 .json 文件。
         if path == "/api/host/replay":
             g = getattr(self.room, "game", None)
@@ -1290,7 +1308,34 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?")[0]
+        # 【v0.78】关闭房间：页面按钮打到这里。★ 要把主循环一起叫醒 ——
+        #   只 shutdown 控制台的话，main 还在 while 里等，线程永不退出。
+        if path == "/__exit":
+            return self._exit_self()
         body = self._read_json()
+
+        if path == "/api/options":
+            ns = body.get("ns")
+            if not isinstance(ns, str) or not ns:
+                return self._json({"ok": False, "err": "缺少 ns"})
+            ok = paths.save_options(ns, body.get("data"))
+            return self._json({"ok": ok,
+                               "err": None if ok else "写 .cache/options.json 失败"})
+
+        if path == "/api/crash":
+            # 【2026-12-02】安卓壳把崩溃原文交给网页，网页 POST 到这里，
+            # 由能写文件的 Python 服务落进 .cache/crash.log（SSH 可读）。
+            text = str(body.get("text") or "")[:4000]
+            if not text:
+                return self._json({"ok": False, "err": "空内容"})
+            try:
+                import paths
+                os.makedirs(os.path.dirname(paths.CRASH_LOG), exist_ok=True)
+                with open(paths.CRASH_LOG, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(text.rstrip() + "\n")
+                return self._json({"ok": True})
+            except OSError as e:
+                return self._json({"ok": False, "err": str(e)})
 
         if path == "/api/host/config":
             # 【v0.43】「确定（保存设置）」：只存参数与规则，不开局。
@@ -1324,6 +1369,26 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             ok, err = self.room.stop()
             return self._json({"ok": ok, "err": err, "status": self.room.status()})
 
+        # 【云服务模式】开云房：要号 + 起 SSH 隧道 + 心跳。密码只在内存，不落盘不缓存。
+        if path == "/api/cloud/start":
+            import cloud_mode
+            token = ""
+            try:
+                tok_path = os.path.join(BASE_DIR, "云服务", "lobby", "lobby.info")
+                with open(tok_path, encoding="utf-8") as f:
+                    token = f.read().strip()
+            except Exception:
+                pass
+            ok, err, st = cloud_mode.ROOM.start(
+                body.get("server"), body.get("password"), token,
+                self.room.game_port)
+            return self._json({"ok": ok, "err": err, "cloud": st})
+
+        # 【云服务模式】关云房：收隧道 + 还号
+        if path == "/api/cloud/stop":
+            import cloud_mode
+            return self._json(cloud_mode.ROOM.stop())
+
         self.send_error(404)
 
     # ---------- 工具 ----------
@@ -1335,6 +1400,26 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return json.loads(self.rfile.read(n).decode("utf-8"))
         except ValueError:
             return {}
+
+    def _exit_self(self):
+        """关房间：置停止位 + 延时 shutdown 控制台。
+
+        ★ 房间本身（玩家连接、游戏线程）由 main 的 finally 里 room.stop() 收尾，
+          在这里再调一次会把还没发出去的终局广播掐断。
+        """
+        _STOP.set()
+        server = self.server
+
+        def _later():
+            time.sleep(0.2)
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+
+        threading.Thread(target=_later, daemon=True).start()
+        return self._json({"ok": True})
 
     def _json(self, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -1449,7 +1534,7 @@ def parse_args(argv):
            #   --keep 改成"打完回到等人、客户点重连就下一局"。
            "keep": False,
            # 【v0.77.1】要不要把录像落盘。测试里关掉：八道测试每跑一轮会往
-           #   对局录像/ 里丢十几份 player1/player2 的局，把玩家的真局淹掉
+           #   .userdata/对局录像/ 里丢十几份 player1/player2 的局，把玩家的真局淹掉
            #   （2026-11-25：176 份里 172 份是测试产生的）。
            #   ★ 只关"落盘"，内存里的录制照旧 —— 回退靠它。
            "record": True}
@@ -1519,8 +1604,8 @@ def parse_args(argv):
     return opt
 
 
-def main():
-    opt = parse_args(sys.argv[1:])
+def main(argv=None):
+    opt = parse_args(sys.argv[1:] if argv is None else argv)
     if opt is None:
         return 1
 
@@ -1533,6 +1618,8 @@ def main():
     console, console_port = None, None
     if opt["console"]:
         console, console_port = start_console(opt["console_port"], bus, room)
+        if console_port:
+            paths.write_port("host", console_port)  # 安卓壳读回真实端口
         if console is None:
             print("控制台端口从 %d 起连续 %d 个都被占用了 —— 用 --console-port 换一个。"
                   % (opt["console_port"], 12))
@@ -1585,9 +1672,10 @@ def main():
           % room.host_ip)
     print("  · 在控制台里配好 人数 / 电脑数 / 开局种子 / 游戏端口，点「确定」保存、再点「开局」。")
     print("  · Ctrl+C 退出。")
+    _STOP.clear()     # ★ 安卓 POC 会复活同一个实例（stop 后再 start），停止位必须清掉
     try:
-        while True:
-            time.sleep(0.5)
+        while not _STOP.wait(0.5):
+            pass
     except KeyboardInterrupt:
         print("\n正在关闭……")
     finally:

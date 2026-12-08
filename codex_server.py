@@ -30,6 +30,8 @@ import argparse
 import json
 import os
 import sys
+import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -71,6 +73,9 @@ class CodexHandler(BaseHTTPRequestHandler):
             return self._file("codex.css")
         if path == "/codex.js":
             return self._file("codex.js")
+        if path == "/exit.js":
+            # 【v0.78】服务自退出按钮的共用逻辑（四个页面同一份文件）
+            return self._file("exit.js")
         # ★ style.css 必须一起给：codex.html 引它只是为了 `:root` 里的配色变量
         #   （一套颜色只写一处，图鉴跟对局同一个色系）。少了它页面不报错、
         #   只是全部颜色失效 —— 这种"看起来是设计不对"的锅最难查。
@@ -96,12 +101,16 @@ class CodexHandler(BaseHTTPRequestHandler):
         return self.send_error(404)
 
     def do_POST(self):
+        path = self.path.split("?")[0]
+        # 【v0.78】关闭图鉴。★ 放在 codex_edit 判断【之前】——
+        #   公开库里没有 codex_edit，页面照样得有退路。
+        if path == "/__exit":
+            return self._exit_self()
         # 【v0.76】图鉴的常态是只读的，写接口只有"编辑文案"这一个，
         #   而且**只在私有仓库里存在**（靠 codex_edit.py 在不在）。
         #   没有它 → 仍然是 405，跟以前一字不差。
         if codex_edit is None:
             return self.send_error(405)
-        path = self.path.split("?")[0]
         body = self._read_json()
 
         if path == "/api/codex-edit/save":
@@ -117,6 +126,21 @@ class CodexHandler(BaseHTTPRequestHandler):
                                "text": codex_text.merged(),
                                "state": codex_edit.state()})
         return self.send_error(404)
+
+    def _exit_self(self):
+        """关自己：延时线程里 shutdown + server_close（进程不退时要自己放端口）。"""
+        server = self.server
+
+        def _later():
+            time.sleep(0.2)
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+
+        threading.Thread(target=_later, daemon=True).start()
+        return self._json({"ok": True})
 
     def _read_json(self):
         try:
@@ -213,6 +237,8 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     httpd, port = bind_server(args.port)
+    import paths as _paths   # 图鉴原本不 import paths，这里只借端口写入
+    _paths.write_port("codex", port)
     url = "http://127.0.0.1:%d/" % port
 
     print()

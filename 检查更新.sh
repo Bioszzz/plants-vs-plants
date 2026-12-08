@@ -52,7 +52,7 @@ if [ -d .git ] && [ "$USE_UPDATER" -eq 0 ]; then
     echo "检测到 .git —— 这个目录是【源码仓库】，不是解压出来的发行包。"
     echo
     echo "  updater.py 会把发行 zip 里的文件直接覆盖到当前目录（旧文件另存到"
-    echo "  _backup/）。在源码仓库里这么干，你的改动会和发行版混在一起，"
+    echo "  .cache/_backup/）。在源码仓库里这么干，你的改动会和发行版混在一起，"
     echo "  git status 一片红，下次 pull 还可能冲突。所以这里先停下。"
     echo
     echo "  源码更新：      git pull --ff-only"

@@ -22,6 +22,8 @@
     </div>
     <div class="meta">
       <span class="chip" id="codex-count">载入中…</span>
+      <!-- 【v0.78】关闭图鉴：独立读物，关它不影响任何对局 -->
+      <button id="btn-exit" class="chip danger" data-msg="关闭图鉴？&#10;&#10;只是关掉这个页面，对局不受影响。">■ 关闭</button>
     </div>
   </header>
 
@@ -43,5 +45,6 @@
 <!-- ★ 刻意不引 app.js：那个文件一加载就会连 /api/events（SSE），
      图鉴是独立读物，不需要连对局，也不该白占一个长连接。 -->
 <script src="codex.js"></script>
+<script src="exit.js"></script>
 </body>
 </html>

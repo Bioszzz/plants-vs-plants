@@ -60,6 +60,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import netproto
+import paths
 import updater
 from plants_data import PLANTS, PLAYABLE, rule_options
 
@@ -104,10 +105,10 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 #     POST /api/update-install 装（这是唯一会改磁盘的接口）
 #   ★ 为什么现在"自动覆盖"是安全的（以前不敢做的原因逐条解决了）：
 #     · 只覆盖 **zip 里真实存在的那 23 个文件**，绝不删任何东西 ——
-#       names.json / dist/ / _backup/ 都不在包里，碰不到；
+#       .userdata/ / dist/ / .cache/ 都不在包里，碰不到；
 #     · 先校验（路径不许越界、顶层目录唯一、关键文件齐全、解压后真 import 一次），
 #       校验不过一个字节都不写；
-#     · 覆盖前把要动的旧文件备份到 `_backup/v旧_时间戳/`；
+#     · 覆盖前把要动的旧文件备份到 `.cache/_backup/v旧_时间戳/`；
 #     · 覆盖后必须重启才生效（当前进程跑的还是旧代码），接口会明确回报这一点。
 #
 # ★★【v0.65】查询目标定在 Gitee：api.github.com 对未登录请求一律 404
@@ -174,7 +175,7 @@ LOCAL = {"proc": None}       # 「本机开一局」起的 netserver 子进程
 #   · 格式故意人可读：
 #       {"player": "小明", "recent": ["小明", "阿花"]}
 #     player = 上次用的名字（下次自动带出）；recent = 最近用过的几个（下拉备选）。
-NAMES_FILE = os.path.join(BASE_DIR, "names.json")
+NAMES_FILE = paths.NAMES_FILE   # 【2026-12-02】移到 .userdata/，集中定义在 paths.py
 NAMES_RECENT_MAX = 8
 
 
@@ -538,7 +539,7 @@ class Mirror:
         nm = self._save(running=False)
         if nm:
             self.bus.push({"type": "msg",
-                           "text": "（本局录像已存到 对局录像/%s　重放：python replay.py）" % nm})
+                           "text": "（本局录像已存到 .userdata/对局录像/%s　重放：python replay.py）" % nm})
 
     # ---------- 算 ----------
     def _schedule(self):
@@ -629,7 +630,7 @@ class Mirror:
         data = self._snapshot()
         if not data:
             return None
-        d = os.path.join(BASE_DIR, "对局录像")
+        d = paths.REPLAY_DIR
         try:
             if not os.path.isdir(d):
                 os.makedirs(d)
@@ -1060,6 +1061,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._file("index.html")
         if path == "/app.js":
             return self._file("app.js")
+        if path == "/options.js":
+            return self._file("options.js")
+        if path == "/exit.js":
+            # 【v0.78】服务自退出按钮的共用逻辑（四个页面同一份文件）
+            return self._file("exit.js")
         if path == "/style.css":
             return self._file("style.css")
         # 【图鉴不在这个服务里】图鉴是**独立服务** codex_server.py（独立进程、独立
@@ -1074,6 +1080,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(build_catalog())
         if path == "/api/version":
             return self._json({"version": read_version(), "repo": GITEE_REPO})
+        if path == "/api/options":
+            # 【2026-12-02】选项缓存落 .cache/options.json（取代 localStorage）。
+            ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
+            return self._json({"ok": True, "data": paths.load_options(ns)})
         if path == "/api/update-check":
             return self._json(update_check())
         if path == "/api/names":
@@ -1117,7 +1127,35 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?")[0]
+        # 【v0.78】服务自退出：页面上「退出客户端」按钮打到这里。
+        #   ★ 只停自己这一个实例（本线程的 httpd），不碰进程 ——
+        #     安卓 POC 里一个进程跑多个服务，杀进程会把别的实例一起带走。
+        if path == "/__exit":
+            return self._exit_self()
         body = self._read_json()
+
+        if path == "/api/options":
+            ns = body.get("ns")
+            if not isinstance(ns, str) or not ns:
+                return self._json({"ok": False, "err": "缺少 ns"})
+            ok = paths.save_options(ns, body.get("data"))
+            return self._json({"ok": ok,
+                               "err": None if ok else "写 .cache/options.json 失败"})
+
+        if path == "/api/crash":
+            # 【2026-12-02】安卓壳把崩溃原文交给网页，网页 POST 到这里，
+            # 由能写文件的 Python 服务落进 .cache/crash.log（SSH 可读）。
+            text = str(body.get("text") or "")[:4000]
+            if not text:
+                return self._json({"ok": False, "err": "空内容"})
+            try:
+                import paths
+                os.makedirs(os.path.dirname(paths.CRASH_LOG), exist_ok=True)
+                with open(paths.CRASH_LOG, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(text.rstrip() + "\n")
+                return self._json({"ok": True})
+            except OSError as e:
+                return self._json({"ok": False, "err": str(e)})
 
         if path == "/api/connect":
             host = str(body.get("host") or "127.0.0.1").strip() or "127.0.0.1"
@@ -1269,6 +1307,26 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _exit_self(self):
+        """停自己：延时到另一个线程里 shutdown（在请求线程直接调会自锁）。
+
+        ★ server_close() 必须跟在 shutdown() 后面：shutdown 会阻塞到
+          serve_forever 返回，之后关 socket 端口才真放掉。安卓 POC 里进程不退出，
+          OS 不会替你回收，只 shutdown 不 close 会把端口占着。
+        """
+        server = self.server
+
+        def _later():
+            time.sleep(0.2)          # 先让这次 HTTP 响应发出去
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+
+        threading.Thread(target=_later, daemon=True).start()
+        return self._json({"ok": True})
+
     def _json(self, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
@@ -1381,8 +1439,8 @@ def pick_port(preferred):
     return None
 
 
-def main():
-    opt = parse_args(sys.argv[1:])
+def main(argv=None):
+    opt = parse_args(sys.argv[1:] if argv is None else argv)
     if opt is None:
         return
     if not os.path.isfile(os.path.join(WEB_DIR, "index.html")):
@@ -1392,6 +1450,7 @@ def main():
     port = pick_port(opt["port"])
     if port is None:
         return
+    paths.write_port("webui", port)   # 安卓壳读回真实端口（被占会后移）
 
     bus = Bus()
     bridge = Bridge(bus)

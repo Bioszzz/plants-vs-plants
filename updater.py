@@ -12,21 +12,21 @@
     ② 下载到内存 / 临时目录（270 KB 左右，几秒）；
     ③ **校验**：zip 里不许有绝对路径或 `..`；顶层只能有一个 `plant-vs-plant-vX.Y/`；
        必须带齐关键文件；解压到临时目录后还要真跑一次 `import engine`；
-    ④ 备份即将被覆盖的旧文件到 `_backup/v旧_时间戳/`；
+    ④ 备份即将被覆盖的旧文件到 `.cache/_backup/v旧_时间戳/`；
     ⑤ 逐个文件二进制覆盖（bat 是 GBK+CRLF，绝不能重新编码）；
     ⑥ 把所在文件夹名里的旧版本号换成新的（只改"本来就叫 ...-vX.Y"的，见五之二）；
     ⑦ 告诉你"重启才生效"。
 
 ★★ 三条铁律（照着写，别简化）：
-  1. **只覆盖 .zip 里真实存在的文件**。绝不删任何东西 —— 你的 names.json、
-     dist/、_backup/ 都不在包里，也就不会被碰到。
+  1. **只覆盖 .zip 里真实存在的文件**。绝不删任何东西 —— 你的 .userdata/names.json、
+     dist/、.cache/ 都不在包里，也就不会被碰到。
   2. **先校验再动手**。下载到的可能是个坏包 / 半截文件 / 别人的包；
      校验不过就退出，一个字节都不写。
   3. **先备份再覆盖**。覆盖失败的窗口只有几十毫秒，但真出事时
-     `_backup/v旧_xxx/` 就是唯一能救回来的东西。
+     `.cache/_backup/v旧_xxx/` 就是唯一能救回来的东西。
 
 ★ 为什么是"覆盖文件"而不是"换目录"：这个项目是解压即用的绿色包，
-  用户可能把它放在任何地方、可能自己改过 names.json。原地覆盖是唯一
+  用户可能把它放在任何地方、可能自己改过 .userdata/names.json。原地覆盖是唯一
   不会把用户数据搞丢的方式。
 """
 
@@ -57,7 +57,10 @@ REQUIRED = ("engine.py", "plants_data.py", "main.py", "webui.py",
             "console_ui.py", "playtest.py", "updater.py",
             "web/index.html", "web/app.js", "VERSION")
 
-BACKUP_DIR = "_backup"
+# 【2026-12-02】更新器的临时物进 .cache/。用相对 base 的写法，
+# 因为 install() 的 base 在测试里会被换成临时目录（沙箱），不能写死 paths 的绝对路径。
+BACKUP_DIR = os.path.join(".cache", "_backup")
+UPDATE_TMP = os.path.join(".cache", "_update_tmp")
 UA = "plant-vs-plant-updater"
 
 
@@ -305,7 +308,7 @@ def smoke_import(dir_path, timeout=90):
 # 五、安装（备份 + 覆盖）
 # ======================================================================
 def backup_files(base, rels, old_ver):
-    """把即将被覆盖的旧文件复制到 _backup/v旧_时间戳/ 下，返回备份目录。
+    """把即将被覆盖的旧文件复制到 .cache/_backup/v旧_时间戳/ 下，返回备份目录。
 
     ★ 只备份**存在且会被覆盖**的文件 —— 备份目录的大小≈变化量，
       不会每升一版就多 270 KB 的死重量。
@@ -334,7 +337,7 @@ def install(binary, base=None, expect_ver="", old_ver=""):
     ★ 第 ④ 步才是唯一会改动正式目录的地方，前面三步都在别处做。
     """
     base = base or BASE_DIR
-    tmp_root = os.path.join(base, "_update_tmp")
+    tmp_root = os.path.join(base, UPDATE_TMP)
     if os.path.isdir(tmp_root):
         shutil.rmtree(tmp_root, ignore_errors=True)
     os.makedirs(tmp_root, exist_ok=True)
@@ -470,7 +473,7 @@ USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版
     python updater.py --dry-run    只下载 + 校验，绝不覆盖
     python updater.py -h / --help  看这段说明
 
-它只覆盖 zip 里真实存在的那些文件：names.json、dist/、_backup/ 一律不碰。
+它只覆盖 zip 里真实存在的那些文件：.userdata/、dist/、.cache/ 一律不碰。
 装完必须关掉程序重新打开 —— 现在跑的仍然是旧代码。
 """
 
@@ -526,7 +529,7 @@ def main(argv=None):
 
         if dry:
             # 只校验，不覆盖
-            tmp = os.path.join(BASE_DIR, "_update_tmp")
+            tmp = os.path.join(BASE_DIR, UPDATE_TMP)
             os.makedirs(tmp, exist_ok=True)
             try:
                 p = os.path.join(tmp, "dry.zip")
@@ -558,7 +561,7 @@ def main(argv=None):
         return 4
     except Exception as exc:
         print("\n[失败] %s: %s" % (type(exc).__name__, exc))
-        print("如果已经覆盖了一部分，旧文件在 _backup/ 下。")
+        print("如果已经覆盖了一部分，旧文件在 .cache/_backup/ 下。")
         return 5
 
 

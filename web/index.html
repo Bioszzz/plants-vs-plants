@@ -35,6 +35,9 @@
       <button id="btn-disc" class="chip hidden">断开</button>
       <span id="round-chip" class="chip">第 0 回合</span>
       <span id="me-chip" class="chip me">未连接</span>
+      <!-- 【v0.78】退出本客户端：只停这一个网页版实例，房间里别人不受影响。
+           文案写在 data-msg 里，逻辑在 exit.js（四页共用一份）。 -->
+      <button id="btn-exit" class="chip danger" data-msg="退出网页版客户端？&#10;&#10;只关你这一端，房间里其他玩家不受影响；这一局你回不来了。">■ 退出</button>
     </div>
   </header>
 
@@ -110,7 +113,7 @@
     <p class="sub">网页版客户端 —— 连上服务器开始对局</p>
 
     <!-- 【v0.35】起名：进房前给自己起个名字，战报里就显示"名字(编号)"。
-         名字缓存在本机（webui 同目录的 names.json），下次自动带出。 -->
+         名字缓存在本机（项目内 .userdata/names.json），下次自动带出。 -->
     <label class="field">
       <span>你的名字</span>
       <input id="myname" maxlength="16" placeholder="不填就用 player1 / player2 …"
@@ -139,7 +142,7 @@
     <div class="prefs" id="prefs-box">
       <label>
         <input type="checkbox" id="p-record">
-        <span><b>自动录像</b> —— 把这一局另存一份到我的 <code>对局录像/</code>，随时能重放</span>
+        <span><b>自动录像</b> —— 把这一局另存一份到我的 <code>.userdata/对局录像/</code>，随时能重放</span>
       </label>
       <!-- 【v0.77】「服务器友好」不再给开关：默认恒开（服务器只发操作，战报和场面本地算）。
            要临时关掉做排查，地址后面加 ?friendly=0。 -->
@@ -162,6 +165,8 @@
   </div>
 </div>
 
+<script src="options.js"></script>
 <script src="app.js"></script>
+<script src="exit.js"></script>
 </body>
 </html>
