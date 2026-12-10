@@ -288,6 +288,37 @@ def extract_to(zip_path, dest_dir):
     return top
 
 
+def _smoke_compile(dir_path):
+    """没有第二个解释器时的替补：逐文件 compile + 关键文件齐全。
+
+    ★ 为什么不能"同进程 import 一遍"：那会把新模块塞进 sys.modules，正在跑的
+      服务还持有旧模块对象，而模块级代码会二次初始化全局状态（RNG、注册表）；
+      事后把 sys.modules 还原也救不回已经发生的副作用。compile() 只到字节码，
+      不执行一行模块级代码，零污染。
+    ★ 强度确实比真 import 弱（挡不住"缺依赖"），但 POC 里依赖只有标准库，
+      而且 inspect_zip 已经查过 REQUIRED 清单 —— 缺文件在这里再查一次。
+    """
+    missing = [n for n in REQUIRED if not os.path.isfile(os.path.join(dir_path, n))]
+    if missing:
+        raise BadPackage("解压后缺关键文件：%s" % ", ".join(missing))
+    bad = []
+    n = 0
+    for root, _dirs, files in os.walk(dir_path):
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            path = os.path.join(root, name)
+            n += 1
+            try:
+                with open(path, "rb") as fp:
+                    compile(fp.read(), path, "exec")
+            except SyntaxError as exc:
+                bad.append("%s: %s" % (os.path.relpath(path, dir_path), exc))
+    if bad:
+        raise BadPackage("解压出来的代码有语法错：\n%s" % "\n".join(bad[:5]))
+    return n
+
+
 def smoke_import(dir_path, timeout=90):
     """在解压出来的目录里真跑一次 import —— 把"包坏了"挡在覆盖之前。
 
@@ -297,7 +328,14 @@ def smoke_import(dir_path, timeout=90):
     code = ("import engine, plants_data, netproto, bots, console_ui, "
             "netclient, netserver, webui, playtest, main, updater\n"
             "print('IMPORT_OK')\n")
-    r = subprocess.run([sys.executable, "-c", code], cwd=dir_path,
+    exe = sys.executable or ""
+    if not (exe and os.path.isfile(exe)):
+        # ★ 安卓 POC（0.2.3 才暴露）：嵌入解释器的 sys.executable 指向 poc_bridge.py
+        #   （PyConfig 只设了 program_name），subprocess 起它必是 Exec format error。
+        #   PC 上 sys.executable 是真 python.exe，这一条永不触发 —— 别为了它改 PC 行为。
+        _smoke_compile(dir_path)
+        return
+    r = subprocess.run([exe, "-c", code], cwd=dir_path,
                        capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0 or "IMPORT_OK" not in (r.stdout or ""):
         raise BadPackage("解压出来的代码 import 不起来：\n%s"

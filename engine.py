@@ -480,7 +480,11 @@ class FieldPlant:
         #     所有辅助防，不止水滴"）→ 判"暴 > 有效防御"时要把 P₁ 从 fang 里扣掉。
         #     不单独记账就永远分不出"哪些防是植物自己的、哪些是外加的"。
         self.fang_aux = 0
-        # 【v0.16】人参果：充能数 = 它标记的段（tag_seg）。单独存一个字段，
+        # 【未发版】42 核桃的"无视番茄"要用：**番茄给的那一块**辅助防单独记一笔。
+        #   ★ 为什么不能只靠 fang_aux：它是个总数，分不出"哪 9 点是番茄给的、
+        #     哪几点是水滴加固的"。核桃只无视番茄那部分，水滴加固照扣 ——
+        #     不单独记账就只能"无视全部辅助防"，那是超纲。
+        self.fang_aux_tomato = 0
         #   【不能】拿 fang 代替 —— fang 会被攻击逐次削掉（resolve_hit），
         #   而"我标记的是哪一段"从充能那一刻起就不该再变。
         self.tag_seg = None
@@ -545,6 +549,7 @@ class FieldPlant:
         """不释放：属性全部归零（种子已在出牌时扣掉，这里不退还）。"""
         self.fang = 0
         self.fang_aux = 0     # 【v0.21/v0.45】辅助防那部分同样归零（它挂在"这一株"身上）
+        self.fang_aux_tomato = 0   # 【未发版】番茄那一块跟着归零（否则成空后还能被核桃"加回来"）
         self.bao = 0          # 【v0.30】暴击同样归零（与 fang 对称）
         self.inert = True
 
@@ -557,6 +562,7 @@ class FieldPlant:
         """
         self.fang = 0
         self.fang_aux = 0
+        self.fang_aux_tomato = 0   # 【未发版】同上：成空后不许再被"加回来"
         self.bao = 0
         self.cut_gone = True
         self.inert = True
@@ -585,7 +591,12 @@ class Player:
         #   —— 与水滴/火种同一类东西：玩家身上的持久状态。
         #   回合开始 -1（phase_prep），所以拿到手时 = 2 → 覆盖本回合与下回合。
         self.super_def = 0
-        # 【v0.25】消耗加成（"永久负面"）：鱼腥味 / 倍耗 —— 挂玩家、跨回合留存，
+        # 【未发版】[弱血]（42 核桃）：当局有效。挂着时【每一次真的造成伤害的命中】
+        #   额外扣 0.5 条命（1 个半命单位）。0 = 没有。
+        #   ★ 为什么挂玩家：它要活到"本回合后面每一次挨打"，跟超防同一个理由
+        #     （植物每回合重置，挂植物上活不过这一回合）。
+        #   ★ 被【超防】挡下的那一击不算"受到伤害" → 不触发。
+        self.weak_blood = 0
         #   与水滴/火种/超防是同一类东西（植物每回合重置，debuff 不能挂植物上）。
         #   ★ 为什么分 active / _next 两段：原稿给鱼腥草标了"（下局有效）"，
         #     用户 2026-09-21 确认口径 = 【下一回合起生效】—— 本回合的种子在
@@ -1006,6 +1017,9 @@ class Game:
         #     所以它现在的寿命只有"一株植物的一次攻击"这么长，
         #     不再横跨整个结算阶段。【详见 phase_settle 的说明】
         self._pending_dmg = {}
+        # 【未发版】[弱血] 计数（累加时用、flush 播报后清零）。这里先建好，
+        #   免得"结算之前就被 _hurt 碰到"的路径抛 AttributeError。
+        self._weak_extra = {}
         # 【v0.37】静默缓冲：None = 正常播报；list = 播报先攒进这里（见 say）。
         #   用途 = 杨桃类连击的日志压缩（把 N 发合并成一行）。
         self._quiet = None
@@ -2034,6 +2048,11 @@ class Game:
                     self.say("—— %s 的【超防】已到期（本回合起不再免伤）——" % p.tag)
                 else:
                     self.say("—— %s 的【超防】还剩 %d 回合 ——" % (p.tag, p.super_def))
+        # 【未发版】[弱血] 是"当局"状态：回合初清掉（它只在挂上的那一回合有效）。
+        for p in self.players:
+            if p.weak_blood:
+                p.weak_blood = 0
+                self.say("—— %s 的【弱血】已消失（当局状态）——" % p.tag)
         # 【v0.16】人参果：爆发过的段标记再活 TAG_KEEP 个回合就撤掉
         #   （原稿"爆发2局后移除"，你确认按 2 个回合执行）。
         #   倒计时用【首次爆发】那回合算，不是每次爆发都刷新 ——
@@ -3442,7 +3461,7 @@ class Game:
             n = self.knife_played.get(p.idx, 0) + 1
             self.knife_played[p.idx] = n
             if n % CUT_SELF_WOUND_AT == 0:
-                self._hurt(p, CUT_SELF_WOUND)
+                self._hurt(p, CUT_SELF_WOUND, weak_ok=False)
                 self.say("  ※ %s 第 %d 次放出【小刀叶】→ 自扣半条命"
                          "（规则 15.8）" % (p.tag, n))
 
@@ -5281,6 +5300,9 @@ class Game:
                     continue
                 target.field.fang += spec.aux_def_gain
                 target.field.fang_aux += spec.aux_def_gain
+                # 【未发版】单独记"这块是番茄给的" —— 42 核桃只无视这一块，
+                #   水滴加固那块照扣（见 _eff_fang）。
+                target.field.fang_aux_tomato += spec.aux_def_gain
                 self.say("  · %s 的【%s】→ %s 获得 +%d【辅助防 P₁】"
                          "（现有防 %d，其中辅助防 %d）"
                          % (p.tag, spec.name, target.tag, spec.aux_def_gain,
@@ -5338,6 +5360,14 @@ class Game:
                     if refreshed:
                         self.say("  → 已有[免疫] → 【刷新】为 %d 回合（不叠加）"
                                  % spec.immune_turns)
+                # 【未发版】[弱血]（42 核桃）—— 防御收益里的**负收益**，同一批挂。
+                #   ★ 挂【原主】不挂支配者：它是代价，按"代价不跟"的老规矩。
+                #   ★ 只在本回合有效（phase_prep 清），与超防"当局"同一个口径。
+                if getattr(spec, "weak_blood", 0):
+                    p.weak_blood = spec.weak_blood
+                    self.say("%s 的【%s】→ %s 获得【弱血】当局："
+                             "每一次真的挨到伤害，额外扣 0.5 条命"
+                             % (p.tag, spec.name, p.tag))
         elif kind == "massdef":
             # 【v0.74】163 火西瓜：释放成功即全场（除自己）防御 −N，【不可选】。
             #   ★ 会连队友一起削 —— 用户明确："你有可能会害死自己的队友"。
@@ -5670,6 +5700,8 @@ class Game:
         """
         self.say("—— 结算阶段 ——")
         self._pending_dmg = {}
+        # 【未发版】[弱血] 的计数：这一笔伤害里它额外贡献了几次（flush 播报后清零）
+        self._weak_extra = {}
         # 【v0.28】环与生命对齐一次：外部（测试/将来的复活）直接改过 hp 的话，
         #   这里是唯一能把它掰回来的地方。
         self._sync_ring()
@@ -6032,6 +6064,23 @@ class Game:
             if p.immune_turns == 0:
                 self.say("—— %s 的【免疫】已到期（本回合是最末一次清除）——" % p.tag)
 
+    def _eff_fang(self, defender, atk_spec=None):
+        """【未发版】"有效防御"的**唯一算法** —— 基础防 − 辅助防 P₁，再给核桃开个口。
+
+        普通攻击（resolve_hit）必须走这里，别处不许再写 `fang - fang_aux`。
+        ★ 42 核桃的"无视[番茄]"（用户 2026-12-10 的解释）：
+          · 目标是**番茄本体**（link_friend）→ 防御视 0（"无视番茄的防御"）；
+          · 不是番茄 → 把"**番茄给的那块**辅助防"加回来（"无视它给人的辅助防"），
+            水滴加固照扣 —— 这才是"只无视番茄"，不是"无视全部辅助防"。
+        ★ 判据走 link_friend（番茄类），引擎里不写植物名。
+        """
+        eff = max(0, defender.fang - defender.fang_aux)
+        if atk_spec is not None and getattr(atk_spec, "ignores_tomato", False):
+            if getattr(defender.spec, "link_friend", False):
+                return 0
+            eff = max(0, eff + getattr(defender, "fang_aux_tomato", 0))
+        return eff
+
     def resolve_hit(self, attacker, defender, atk=None):
         """一次命中的结算，判定顺序：
            植物免疫 → 同级免疫 → 属性免疫 → ★超防闸门【v0.23】
@@ -6248,7 +6297,7 @@ class Game:
         me = attacker.player
         desc = "%s的【%s】→ %s的【%s】" % (me.tag, spec.name, tgt.tag,
                                            defender.spec.name)
-        eff = max(0, defender.fang - defender.fang_aux)
+        eff = self._eff_fang(defender, spec)
         if a.bao <= eff:
             self.say("%s：[不破防] 暴%d 压不过有效防御%d%s → 这一发落空"
                      "（不削防、不掉血）"
@@ -6824,7 +6873,7 @@ class Game:
         """
         return player.hp - self._pending_dmg.get(player, 0) <= 0
 
-    def _hurt(self, player, amount, super_pierce=False):
+    def _hurt(self, player, amount, super_pierce=False, weak_ok=True):
         """【v0.9】登记伤害，不立刻扣血 —— 但 v0.28 起只在【一株植物】的范围内攒。
 
         【v0.28】口径变了：以前是"全场攒到结算末尾的 ③ 一起扣"（同时结算），
@@ -6844,6 +6893,13 @@ class Game:
             self.say("  → %s 处于【超防】状态（还剩 %d 回合）→ 这次伤害被完全挡下"
                      % (player.tag, player.super_def))
             return False
+        # 【未发版】[弱血]：**每一次真的造成伤害的命中**额外扣 0.5 条命（1 个单位）。
+        #   ★ 必须在超防闸门【之后】—— 被挡下的那一击没掉血，不算"受到伤害"
+        #     （用户 2026-12-10："当这发攻击本来会使人受到伤害后，算一次"）。
+        #   ★ weak_ok=False 给"代价类自伤"（小刀叶自扣）：那是付账，不是挨打。
+        if weak_ok and getattr(player, "weak_blood", 0):
+            amount += 1
+            self._weak_extra[player] = self._weak_extra.get(player, 0) + 1
         self._pending_dmg[player] = self._pending_dmg.get(player, 0) + amount
         return True
 
@@ -6873,6 +6929,9 @@ class Game:
             p.hp -= lost
             self.say("  ⇒ %s 损失 %s 条命 → 剩余 %s"
                      % (p.tag, self.hp_str(lost), p.hp_text()))
+            if self._weak_extra.get(p):
+                self.say("     （这一笔里【弱血】额外扣了 %d 次 × 0.5 条命）"
+                         % self._weak_extra[p])
             if lost < dmg:
                 # 打穿之后还挨了好几发 —— 把"实际打进来多少"如实说清楚，
                 # 免得玩家看到"损失1条命"而不知道对方一共打了多少条命的量。
@@ -6888,6 +6947,7 @@ class Game:
                 #   （顺序：先播"退出存活环"，再播"种子怎么分"）。
                 self._on_death_seeds(p)
         self._pending_dmg = {}
+        self._weak_extra = {}
 
     def _hurt_text(self, player, amount, super_pierce=False):
         """【v0.18】伤害落地的标准说法：被超防挡下 vs 真的扣血。
@@ -6898,7 +6958,10 @@ class Game:
         否则会出怪事 —— 闸门放行了这一击，拼文案时又被超防拦下，
         于是战报说"被扛住了"、植物却已经破了防（自己跟自己打架）。"""
         if self._hurt(player, amount, super_pierce):
-            return "%s损失%s点生命" % (player.tag, self.hp_str(amount))
+            # 【未发版】[弱血] 的额外量已经算进流水账里，所以这里报的是**总账**；
+            #   "其中多少是弱血"由 _flush_damage 汇总一行说（逐发注记会刷屏）。
+            extra = 1 if getattr(player, "weak_blood", 0) else 0
+            return "%s损失%s点生命" % (player.tag, self.hp_str(amount + extra))
         return "%s 的【超防】扛住了这一击（不掉血）" % player.tag
 
     def _dealt_damage(self, attacker):

@@ -86,8 +86,8 @@ class CodexHandler(BaseHTTPRequestHandler):
             return self._json(webui.build_catalog())
         if path == "/api/codex-text":
             # 只是"说法"，不参与任何判定。
-            # 【v0.76】读 merged()：默认文案 + 作者改过的覆盖层（图鉴文案.json）。
-            #   覆盖层不存在时它等价于 CODEX_TEXT 本身。
+            # 【这次】merged() 现在就是全量真源（图鉴文案.json）；
+            #   v0.76~0.83 那套"默认 + 覆盖层"已经取消 —— 图鉴文案.json 直接进包。
             return self._json(codex_text.merged())
         if path == "/api/codex-edit/state":
             # 前端据此决定显不显示「编辑」开关

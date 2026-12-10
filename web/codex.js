@@ -2,7 +2,7 @@
  *
  * 数据两块，各取各的：
  *   /api/catalog      → 数值与机制（源头是 plants_data.PLANTS / PLAYABLE）
- *   /api/codex-text   → 风味文案（源头是 codex_text.CODEX_TEXT）
+ *   /api/codex-text   → 风味文案（源头是 图鉴文案.json，全量唯一真源）
  *
  * ★ 为什么分成两个接口而不是合并成一个：文案和数值是两种东西，
  *   数值改一次所有引用方都要跟着变（对局、图鉴、文档），文案只影响图鉴。
@@ -188,7 +188,7 @@
                  esc(t.story || '') + '</textarea></label>' +
              '<div class="cx-edit-btns">' +
                '<button class="btn primary" id="cx-save">保存</button>' +
-               '<button class="btn" id="cx-reset">撤回（回到默认）</button>' +
+               '<button class="btn" id="cx-reset">清空这株</button>' +
                '<button class="btn" id="cx-cancel">取消</button>' +
                '<span class="cx-edit-msg" id="cx-msg"></span>' +
              '</div>' +
@@ -280,7 +280,7 @@
         renderList();
         renderDetail(p);
         var m = $('cx-msg');
-        if (m) { m.textContent = '已回到默认文案'; m.className = 'cx-edit-msg'; }
+        if (m) { m.textContent = '已清空（这株会显示「还没写故事」）'; m.className = 'cx-edit-msg'; }
       }).catch(function (e) { show('撤回失败：' + e, true); lock(false); });
     };
 
