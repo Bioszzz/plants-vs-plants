@@ -30,11 +30,13 @@
   不会把用户数据搞丢的方式。
 """
 
+import errno
 import io
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -319,6 +321,29 @@ def _smoke_compile(dir_path):
     return n
 
 
+def _real_interpreter():
+    """sys.executable 是不是一个**真能起进程**的 Python。不是就返回空串。
+
+    ★★【0.2.5】0.2.3 这里只判了 `os.path.isfile(exe)` —— 安卓 POC 上
+      sys.executable 指向 `<home>/lib/python3.13/poc_bridge.py`（PyConfig 只设了
+      program_name），**那个文件是存在的**，判据轻松通过，于是真去
+      `subprocess.run([poc_bridge.py, ...])`，`.py` 没有执行位 → execve 返回 EACCES：
+        PermissionError: [Errno 13] Permission denied: '.../poc_bridge.py'
+      这正是 0.2.4 真机「下载成功、覆盖报错」的真因。**跟文件权限无关** ——
+      那个文件 Java 侧刚写过，好得很，别去 chmod 它。
+    ★ 三条一起判：是文件、不以 .py 结尾、有执行位。
+      PC 上 python.exe 三条全过，行为一点不变；安卓 POC 第一条过、后两条不过。
+    """
+    exe = sys.executable or ""
+    if not exe or not os.path.isfile(exe):
+        return ""
+    if exe.lower().endswith((".py", ".pyw")):
+        return ""
+    if not os.access(exe, os.X_OK):
+        return ""
+    return exe
+
+
 def smoke_import(dir_path, timeout=90):
     """在解压出来的目录里真跑一次 import —— 把"包坏了"挡在覆盖之前。
 
@@ -328,11 +353,10 @@ def smoke_import(dir_path, timeout=90):
     code = ("import engine, plants_data, netproto, bots, console_ui, "
             "netclient, netserver, webui, playtest, main, updater\n"
             "print('IMPORT_OK')\n")
-    exe = sys.executable or ""
-    if not (exe and os.path.isfile(exe)):
-        # ★ 安卓 POC（0.2.3 才暴露）：嵌入解释器的 sys.executable 指向 poc_bridge.py
-        #   （PyConfig 只设了 program_name），subprocess 起它必是 Exec format error。
-        #   PC 上 sys.executable 是真 python.exe，这一条永不触发 —— 别为了它改 PC 行为。
+    exe = _real_interpreter()
+    if not exe:
+        # ★ 安卓 POC：内嵌解释器没有「第二个解释器」可起，退回逐文件 compile。
+        #   PC 上这里永不触发 —— 别为了它改 PC 行为。
         _smoke_compile(dir_path)
         return
     r = subprocess.run([exe, "-c", code], cwd=dir_path,
@@ -361,9 +385,55 @@ def backup_files(base, rels, old_ver):
             continue
         dst = os.path.join(dest, *rel.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
+        # ★ 0.2.5：copy2 会把源文件的权限位一起带走 —— 目标若是只读，
+        #   备份也跟着只读，将来回滚反倒写不回去。备份只要内容。
+        shutil.copyfile(src, dst)
         n += 1
     return dest, n
+
+
+def _perm(path):
+    """看权限用：出错时把 0644/0444 这种信息带进异常，别再只给一句 Errno 13。"""
+    try:
+        return oct(stat.S_IMODE(os.stat(path).st_mode))
+    except OSError:
+        return "?"
+
+
+def _put(tmp, dst):
+    """把已经写好的 tmp 原子替换成 dst。
+
+    ★★【0.2.5】为什么不用 shutil.copyfile(src, dst) 直接覆盖（真机踩的）：
+      copyfile 是「打开目标 → 截断 → 重写」，**目标文件只要不可写就 EACCES**，
+      连"能不能改"都没机会争辩。而 rename 只需要**目录**可写 ——
+      目标只读照样换得掉，而且是原子的（截断重写写到一半崩溃 = 半个文件）。
+    ★ 三层退路：rename → 解锁后 rename → 整份拷贝。最后失败才抛，
+      并且把两个原因和目标/目录权限一起写进消息，省得下次又靠猜。
+    """
+    try:
+        os.replace(tmp, dst)
+        return
+    except OSError:
+        pass
+    d = os.path.dirname(dst) or "."
+    for p in (d, dst):
+        try:
+            os.chmod(p, 0o755 if os.path.isdir(p) else 0o644)
+        except OSError:
+            pass
+    try:
+        os.replace(tmp, dst)
+        return
+    except OSError as exc:
+        last = exc
+    try:
+        with open(tmp, "rb") as fsrc, open(dst, "wb") as fdst:
+            shutil.copyfileobj(fsrc, fdst)
+    except OSError:
+        raise OSError(
+            "%s 落不了盘（rename 与拷贝都失败：%s；目标 %s，目录 %s）"
+            % (dst, last, _perm(dst), _perm(d)),
+            getattr(last, "errno", None) or errno.EACCES)
 
 
 def install(binary, base=None, expect_ver="", old_ver=""):
@@ -371,8 +441,12 @@ def install(binary, base=None, expect_ver="", old_ver=""):
 
     顺序（每一步都可以失败退出，且退出时磁盘仍是"全部旧"或"全部新"）：
         ① inspect_zip 校验结构 → ② 解压到临时目录 + import 试跑
-        → ③ 备份将被覆盖的旧文件 → ④ 逐个二进制复制覆盖
-    ★ 第 ④ 步才是唯一会改动正式目录的地方，前面三步都在别处做。
+        → ③ 备份将被覆盖的旧文件 → ④ 先全部写到 <目标>.pvpnew
+        → ⑤ 统一 rename 替换
+    ★ 第 ④/⑤ 步分开，是 0.2.5 改的：合在一起（写完一个立刻覆盖）
+      一旦第 N 个文件失败，磁盘就是「前 N-1 个新、后面全旧」——
+      既不是"全旧"也不是"全新"，正是这轮真机 PermissionError 暴露的。
+      tmp 名上什么都没有，写它不碰目标文件的权限位（目标只读也写得进去）。
     """
     base = base or BASE_DIR
     tmp_root = os.path.join(base, UPDATE_TMP)
@@ -393,16 +467,34 @@ def install(binary, base=None, expect_ver="", old_ver=""):
         rel_list = [rel for _, rel in rels]
         backup, n_backup = backup_files(base, rel_list, old_ver)
 
-        written = 0
-        for _name, rel in rels:
-            src = os.path.join(stage, top, *rel.split("/"))
-            dst = os.path.join(base, *rel.split("/"))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            # ★ 二进制复制：bat 是 GBK+CRLF，任何"按文本读写"都会把它弄坏
-            shutil.copyfile(src, dst)
-            written += 1
+        # ④ 先全部落到 <目标>.pvpnew —— 正式目录此刻一个字节都没动
+        staged = []
+        try:
+            for _name, rel in rels:
+                src = os.path.join(stage, top, *rel.split("/"))
+                dst = os.path.join(base, *rel.split("/"))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                tmp = dst + ".pvpnew"
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)       # 上次失败留下的
+                    except OSError:
+                        pass
+                # ★ 二进制复制：bat 是 GBK+CRLF，任何"按文本读写"都会把它弄坏
+                shutil.copyfile(src, tmp)
+                staged.append((tmp, dst))
+            # ⑤ 统一替换
+            for tmp, dst in staged:
+                _put(tmp, dst)
+        except BaseException:
+            for tmp, _dst in staged:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            raise
         return {"backup": backup, "backup_files": n_backup,
-                "files": written, "top": top}
+                "files": len(staged), "top": top}
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 

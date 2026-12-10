@@ -51,6 +51,11 @@ CACHE_DIR = os.path.join(DATA_ROOT, ".cache")
 
 NAMES_FILE = os.path.join(USERDATA_DIR, "names.json")
 REPLAY_DIR = os.path.join(USERDATA_DIR, "对局录像")
+# 【v0.83.1】图鉴文案的**玩家源**：玩家/作者在图鉴页改的文案落这里。
+#   发行源是代码目录那份（随 zip / APK 走），两者在 codex_text.load() 里合并。
+#   ★ 放在 .userdata 而不是项目根，是为了它落在「连接文件夹」里 —— 玩家能直接
+#     看到、直接改、直接拷走发给作者，不需要另做导出按钮。
+CODEX_TEXT_FILE = os.path.join(USERDATA_DIR, "图鉴文案.json")
 OPTIONS_FILE = os.path.join(CACHE_DIR, "options.json")
 CRASH_LOG = os.path.join(CACHE_DIR, "crash.log")
 BACKUP_DIR = os.path.join(CACHE_DIR, "_backup")

@@ -1,24 +1,31 @@
 # -*- coding: utf-8 -*-
-"""codex_text.py —— 图鉴的「说法」
+"""codex_text.py —— 图鉴的「说法」（两个源，读的时候合并）
 
 == 这个文件是什么 ==
 图鉴（web/codex.html）里每株植物的两段文本：
     flavor —— 一句冷吐槽（≤ 30 字）
     story  —— 背景 / 彩蛋 / 牢骚（50~90 字）
 
-★ 【这次起】文案本体**不在这个文件里了**，在旁边的 `图鉴文案.json`（全量、唯一真源）。
-  本文件只剩"怎么读它"：
+★ 【v0.83.1 起】文案有**两个源**，本文件负责"怎么读、怎么合"：
 
-      load()         读全量（坏文件 → 空表，图鉴照样能开）
-      merged()       旧名字保留（codex_server 读它），这次起 = load()
-      changed_keys() 旧接口保留，恒返回空表（"改动"这个概念已经不存在）
+    发行源  SEED_PATH  = 项目根 `图鉴文案.json`（随 zip / APK 走，作者定稿）
+    玩家源  TEXT_PATH  = `<数据目录>/.userdata/图鉴文案.json`（玩家 / 作者改的）
 
-== 为什么要搬（v0.76 → 这次 的账）==
-v0.76 是两层：默认值写在 CODEX_TEXT（.py 里），作者的改动写在 `图鉴文案.json`（只存改过的字段）。
-两层的问题是**没人负责合**：那个 json 不进包、不进公开库，作者在图鉴页改的文案
-玩家永远看不到 —— 攒了 4 条（火苗花 / 火西瓜 / 白菜 / 草莓）一直没发出去。
-用户 2026-12-10 定："覆盖层应该定期 merge 到代码里变成默认" → 选了更彻底的那条：
-**json 直接当唯一真源**，从此没有"定稿"这个动作。
+    load()          发行源打底，玩家源**按字段**覆盖  ← 图鉴读的就是它
+    origin()        只看发行源（合并 diff 要拿它当"旧值"）
+    overlay()       只看玩家源（编辑器读它，不是读合并结果）
+    changed_keys()  玩家改过、且与发行源确实不同的株（列表打小点）
+    merged()        旧名字保留，= load()
+
+== 为什么是两个源，不是一个 ==
+v0.76 是两层（.py 里的默认值 + json 覆盖层），毛病是**没人负责合** ——
+作者的改动躺在覆盖层里，玩家永远看不到。
+v0.83 走了另一个极端（json 当唯一真源、只有一份），于是玩家的改动和
+发行内容抢同一个文件：装新版就被冲掉。
+两个源是这两者的正解：
+  · 玩家源只存**改过的字段** → 发行源更新其他字段时仍能透过来；
+  · 玩家源在 `.userdata` → 落在「连接文件夹」里，玩家能看、能改、能拷走；
+  · 原本是作者的改动，靠图鉴页的「合并」按钮并回发行源（先看 diff，绿加红减）。
 
 == 它不是什么（很重要）==
 ★ 这里【只存说法，不存数值，也不存机制判定】。
@@ -33,24 +40,38 @@ v0.76 是两层：默认值写在 CODEX_TEXT（.py 里），作者的改动写�
 
 == 加一株植物怎么办 ==
   1. plants_data.py 里加 PlantSpec；
-  2. 在 `图鉴文案.json` 里补一条（键 = 内部键，和 PLANTS 的键一致），
-     或者开图鉴页右上角的「编辑」直接写（它写的就是这份 json）；
+  2. 在图鉴页点「改这两段」写（写的是玩家源），或者直接改发行源；
   3. 漏了不会崩 —— 页面显示「这株还没写故事」，并标出来提醒你补。
 """
 import io as _io
 import json as _json
 import os as _os
 
+import paths as _paths
+
 _HERE = _os.path.dirname(_os.path.abspath(__file__))
-# 全量文案。★ 它进打包清单、也进公开库（这次起）—— 它是发行内容，不是编辑器草稿。
-TEXT_PATH = _os.path.join(_HERE, "图鉴文案.json")
+# 发行源：跟着代码 / 包走。★ 它进打包清单、也进公开库 —— 是发行内容，不是草稿。
+SEED_PATH = _os.path.join(_HERE, "图鉴文案.json")
+# ★★ APK 里的发行源叫这个 ASCII 名：**aapt2 打不进非 ASCII 文件名**
+#   （0.2.6 实测报 `图鉴文案.json: error: failed to open file.`）。
+#   所以 zip / 公开库里仍是 `图鉴文案.json`，只有 `assets/` 里那份改名，
+#   由 build.sh 拷的时候改。两个名字只差一个前缀，不引入第三种叫法。
+SEED_ALIAS = _os.path.join(_HERE, "codex_text_seed.json")
+# 玩家源：不在项目里，在数据目录的 .userdata（壳里就是「连接文件夹」那份）。
+#   ★ 路径唯一定义在 paths.py，这里不硬写。
+TEXT_PATH = _paths.CODEX_TEXT_FILE
 FIELDS = ("flavor", "story")
 
 
-def load():
-    """读全量文案。任何异常都当"没有文案"——绝不让一个坏文件把图鉴搞挂。"""
+def seed_file():
+    """发行源实际在哪：发行包里是中文名，APK 的 assets 里是 ASCII 别名。"""
+    return SEED_PATH if _os.path.isfile(SEED_PATH) else SEED_ALIAS
+
+
+def _read(path):
+    """读一个源。任何异常都当"没有"——绝不让一个坏文件把图鉴搞挂。"""
     try:
-        with _io.open(TEXT_PATH, "r", encoding="utf-8") as f:
+        with _io.open(path, "r", encoding="utf-8") as f:
             d = _json.load(f)
     except (OSError, ValueError):
         return {}
@@ -69,19 +90,53 @@ def load():
     return out
 
 
+def origin():
+    """发行源（作者定稿那份）。合并 diff 拿它当"旧值"，别拿 load()。"""
+    return _read(seed_file())
+
+
+def overlay():
+    """玩家源（玩家 / 作者改的那份，可能不存在）。
+
+    ★ 编辑器读它而不是读 load()：否则保存时会把发行源的字段一起抄进玩家源，
+      发行版以后更新就再也透不进来了。
+    """
+    return _read(TEXT_PATH)
+
+
+def load():
+    """发行源打底，玩家源按字段盖上去。图鉴页面读的就是这份。"""
+    out = origin()
+    over = overlay()
+    if not over:
+        return out
+    out = dict(out)
+    for k, v in over.items():
+        cur = dict(out.get(k) or {})
+        cur.update(v)
+        out[k] = cur
+    return out
+
+
 def merged():
     """【旧名字保留】codex_server / codex_edit 读的是它。
 
-    这次起没有"默认 + 覆盖"两层了 —— 它就是全量。
-    改名字会让 codex_server 与前端全部跟着改，收益为零，所以名字留着。
+    v0.83 时它等于 load()（那时只有一个源）；现在也等于 load()
+    —— 合并已经在 load() 里做完了，这里是同一个东西。
     """
     return load()
 
 
 def changed_keys():
-    """【旧接口保留】这次起没有"改动"这个概念，恒返回空表。
+    """玩家改过、且与发行源**确实不同**的株 —— 前端列表给它们打小点。
 
-    ★ 前端（web/codex.js）拿它给列表打"改过"的小点。恒定空 = 不打点，
-      这是对的：全量真源下每一株都是"正本"，没有哪一株是"改过的"。
+    ★ 与发行源相同的不算「改过」：玩家把某句改回原样，不该还顶着个点。
     """
-    return []
+    base = origin()
+    over = overlay()
+    out = []
+    for k, v in over.items():
+        b = base.get(k) or {}
+        if any(v.get(f) != b.get(f) for f in v):
+            out.append(k)
+    return out

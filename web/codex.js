@@ -2,7 +2,7 @@
  *
  * 数据两块，各取各的：
  *   /api/catalog      → 数值与机制（源头是 plants_data.PLANTS / PLAYABLE）
- *   /api/codex-text   → 风味文案（源头是 图鉴文案.json，全量唯一真源）
+ *   /api/codex-text   → 风味文案（发行源 `图鉴文案.json` + 玩家源 `.userdata/图鉴文案.json`，读时合并）
  *
  * ★ 为什么分成两个接口而不是合并成一个：文案和数值是两种东西，
  *   数值改一次所有引用方都要跟着变（对局、图鉴、文档），文案只影响图鉴。
@@ -20,6 +20,9 @@
   //   玩家手里的包没有那个文件 → /api/codex-edit/state 直接 404 → EDITABLE 保持 false，
   //   页面连"编辑"两个字都不会出现。
   var EDITABLE = false;
+  // 【v0.83.1】能不能「合并」——只有发行源在本机（电脑上跑）时才行。
+  //   安卓包里发行源在 APK 解压目录，并进去会被下次装 APK 覆盖，所以隐藏按钮。
+  var MERGEABLE = false;
   var EDITING = null;        // 正在编辑哪一株（null = 没在编辑）
   var CHANGED = {};          // 被改过的株 → 列表上打个小点
   var CUR = null;            // 当前选中的植物名
@@ -93,8 +96,10 @@
       return r.json();
     }).then(function (j) {
       EDITABLE = !!(j && j.editable);
+      MERGEABLE = !!(j && j.mergeable);
       CHANGED = {};
       (j && j.changed || []).forEach(function (k) { CHANGED[k] = 1; });
+      syncMergeBtn();
       finish();
     }).catch(function () {
       EDITABLE = false;
@@ -178,7 +183,7 @@
     if (EDITABLE && EDITING === p.name) {
       h += '<div class="cx-edit">' +
              '<div class="cx-edit-h">改这一株的文案 ' +
-               '<span class="cx-edit-tip">（保存会写进 图鉴文案.json，不动 codex_text.py）</span>' +
+               '<span class="cx-edit-tip">（写进 .userdata/图鉴文案.json —— 这是你的玩家源，不动发行版）</span>' +
              '</div>' +
              '<label class="cx-edit-l">风味（一句吐槽）' +
                '<textarea id="cx-e-flavor" rows="2" spellcheck="false">' +
@@ -188,7 +193,7 @@
                  esc(t.story || '') + '</textarea></label>' +
              '<div class="cx-edit-btns">' +
                '<button class="btn primary" id="cx-save">保存</button>' +
-               '<button class="btn" id="cx-reset">清空这株</button>' +
+               '<button class="btn" id="cx-reset">撤回我的改动</button>' +
                '<button class="btn" id="cx-cancel">取消</button>' +
                '<span class="cx-edit-msg" id="cx-msg"></span>' +
              '</div>' +
@@ -264,6 +269,7 @@
         EDITING = null;
         renderList();            // 列表上的小点跟着更新
         renderDetail(p);
+        syncMergeBtn();          // 有改动了，「合并」按钮该露面了
         var m = $('cx-msg');     // 渲染完是新节点，提示要重新挂
         if (m) { m.textContent = '已保存'; m.className = 'cx-edit-msg'; }
       }).catch(function (e) { show('保存失败：' + e, true); lock(false); });
@@ -279,8 +285,9 @@
         EDITING = null;
         renderList();
         renderDetail(p);
+        syncMergeBtn();
         var m = $('cx-msg');
-        if (m) { m.textContent = '已清空（这株会显示「还没写故事」）'; m.className = 'cx-edit-msg'; }
+        if (m) { m.textContent = '已撤回（回到发行版的文案）'; m.className = 'cx-edit-msg'; }
       }).catch(function (e) { show('撤回失败：' + e, true); lock(false); });
     };
 
@@ -294,6 +301,92 @@
         if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); $('cx-save').click(); }
       };
     });
+  }
+
+  /* ---------- 【v0.83.1】合并：先看 diff（红旧绿新），确认了才写发行源 ---------- */
+  function changedCount() {
+    var n = 0;
+    for (var k in CHANGED) if (CHANGED.hasOwnProperty(k)) n++;
+    return n;
+  }
+
+  function syncMergeBtn() {
+    var b = $('btn-merge');
+    if (!b) return;
+    // 有改动才显示：没有东西可并的时候摆个按钮，只会让人以为后台在等什么
+    b.hidden = !(EDITABLE && MERGEABLE && changedCount() > 0);
+  }
+
+  function toast(s) {
+    var el = document.createElement('div');
+    el.className = 'cx-toast';
+    el.textContent = s;
+    document.body.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3600);
+  }
+
+  function openMerge() {
+    apiPost('/api/codex-edit/diff', {}).then(function (j) {
+      var items = (j && j.diff) || [];
+      var mask = document.createElement('div');
+      mask.className = 'cx-mask';
+      var rows = items.map(function (it) {
+        var f = it.field === 'flavor' ? '风味' : '档案';
+        return '<div class="cx-diff-row">' +
+                 '<div class="cx-diff-k">' + esc(it.key) + ' · ' + f + '</div>' +
+                 (it.old ? '<div class="cx-diff-old">' + esc(it.old) + '</div>'
+                         : '<div class="cx-diff-old cx-diff-none">（发行版这株还没有这句）</div>') +
+                 '<div class="cx-diff-new">' + esc(it.new) + '</div>' +
+               '</div>';
+      }).join('');
+      mask.innerHTML =
+        '<div class="cx-diff">' +
+          '<div class="cx-diff-h">并回发行源 <span class="cx-diff-n">' + items.length + ' 处</span>' +
+            '<span class="cx-diff-tip">红 = 发行版现在这句 · 绿 = 你的</span></div>' +
+          '<div class="cx-diff-body">' +
+            (rows || '<div class="cx-empty">没有要合并的改动</div>') + '</div>' +
+          '<div class="cx-diff-btns">' +
+            '<button class="btn primary" id="cx-merge-ok">全部并入</button>' +
+            '<button class="btn" id="cx-merge-no">取消</button>' +
+            '<span class="cx-edit-msg" id="cx-merge-msg"></span>' +
+          '</div>' +
+        '</div>';
+      document.body.appendChild(mask);
+
+      function close() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+      $('cx-merge-no').onclick = close;
+      mask.onclick = function (e) { if (e.target === mask) close(); };
+
+      $('cx-merge-ok').onclick = function () {
+        if (!items.length) { close(); return; }
+        var okBtn = $('cx-merge-ok'), noBtn = $('cx-merge-no');
+        var msg = $('cx-merge-msg');
+        okBtn.disabled = noBtn.disabled = true;
+        if (msg) { msg.textContent = '正在写发行源……'; msg.className = 'cx-edit-msg'; }
+        apiPost('/api/codex-edit/merge', {}).then(function (r) {
+          if (!r.ok) {
+            if (msg) { msg.textContent = r.err || '合并失败'; msg.className = 'cx-edit-msg bad'; }
+            okBtn.disabled = noBtn.disabled = false;
+            return;
+          }
+          TEXT = r.text || TEXT;
+          CHANGED = {};
+          ((r.state && r.state.changed) || []).forEach(function (k) { CHANGED[k] = 1; });
+          var info = r.info || {};
+          close();
+          renderList();
+          if (CUR && find(CUR)) renderDetail(find(CUR));
+          syncMergeBtn();
+          // ★ 说清落点：这一步改的是要 git 提交的文件，不是"点完就发版了"
+          toast('已并入 ' + (info.files || 0) + ' 株 · 发行源已改，记得 git commit' +
+                ((info.skipped && info.skipped.length)
+                  ? '（跳过 ' + info.skipped.join('、') + '：不在图鉴名单里）' : ''));
+        }).catch(function (e) {
+          if (msg) { msg.textContent = '合并失败：' + e; msg.className = 'cx-edit-msg bad'; }
+          okBtn.disabled = noBtn.disabled = false;
+        });
+      };
+    }).catch(function (e) { toast('读不到改动：' + e); });
   }
 
   /* ---------- 选中 ---------- */
@@ -368,6 +461,8 @@
   if (window.matchMedia && window.matchMedia('(max-width: 700px)').matches) {
     $('codex-q').placeholder = '搜编号或名称';
   }
+
+  if ($('btn-merge')) $('btn-merge').onclick = openMerge;
 
   load();
 })();

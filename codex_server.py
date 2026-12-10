@@ -38,9 +38,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import codex_text
 import webui
 
-# 【v0.76】编辑后端是【可选模块】——只有私有仓库里有 codex_edit.py。
-#   玩家手里的包没有这个文件 → import 失败 → 图鉴就是纯只读（跟以前一模一样），
-#   页面上一行都不用改。这就是"作者工具不进 release"的实现方式：靠文件缺席。
+# 【v0.76】编辑后端是【可选模块】：文件不在就只有只读图鉴。
+# 【v0.83.1】它进了打包清单 —— 玩家也能改文案了，写的是 `.userdata` 里的玩家源，
+#   不碰发行源。try/except 留着：老版本的公开库快照里没有这个文件，得照样能跑。
 try:
     import codex_edit
 except ImportError:                 # 包里没有 → 只读图鉴
@@ -103,12 +103,11 @@ class CodexHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0]
         # 【v0.78】关闭图鉴。★ 放在 codex_edit 判断【之前】——
-        #   公开库里没有 codex_edit，页面照样得有退路。
+        #   没有编辑后端的包（老快照）也得有退路，页面照样能关。
         if path == "/__exit":
             return self._exit_self()
-        # 【v0.76】图鉴的常态是只读的，写接口只有"编辑文案"这一个，
-        #   而且**只在私有仓库里存在**（靠 codex_edit.py 在不在）。
-        #   没有它 → 仍然是 405，跟以前一字不差。
+        # 【v0.76】写接口只有图鉴文案这一类。
+        # 【v0.83.1】codex_edit 进包了，所以玩家也有；没有它的老包仍是 405，一字不差。
         if codex_edit is None:
             return self.send_error(405)
         body = self._read_json()
@@ -123,6 +122,16 @@ class CodexHandler(BaseHTTPRequestHandler):
         if path == "/api/codex-edit/reset":
             ok, err = codex_edit.reset(body.get("key"))
             return self._json({"ok": ok, "err": err,
+                               "text": codex_text.merged(),
+                               "state": codex_edit.state()})
+        # 【v0.83.1】合并：先把 diff 给前端看（红旧绿新），确认了才真写发行源。
+        #   ★ 两个路由分开，是因为"看一眼"和"真改盘上那份要入 git 的文件"不是一回事。
+        if path == "/api/codex-edit/diff":
+            return self._json({"ok": True, "diff": codex_edit.diff(),
+                               "state": codex_edit.state()})
+        if path == "/api/codex-edit/merge":
+            ok, err, info = codex_edit.merge()
+            return self._json({"ok": ok, "err": err, "info": info,
                                "text": codex_text.merged(),
                                "state": codex_edit.state()})
         return self.send_error(404)
