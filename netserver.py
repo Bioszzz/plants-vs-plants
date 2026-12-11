@@ -107,6 +107,9 @@ class RemoteController(Controller):
         #     内存里的录制是【永远开】的（几十 KB），否则中途勾选就补不出历史答案。
         self.friendly = False
         self.want_rows = False
+        # 【v0.83.4】中途开启友好/录像时，Room 挂这个回调补发当前 head ——
+        #   head 只在开局发一次，局中才勾的客户端拿不到 head 会永久卡死。
+        self.on_need_head = None
         threading.Thread(target=self._read_loop, daemon=True).start()
 
     # ---------- 后台读线程 ----------
@@ -145,10 +148,21 @@ class RemoteController(Controller):
 
     def apply_prefs(self, m):
         """【v0.76】收下玩家选项。中途改也生效（下一批答案起就按新设置走）。"""
+        was = self.needs_rows
         if isinstance(m.get("friendly"), bool):
             self.friendly = m["friendly"]
         if isinstance(m.get("record"), bool):
             self.want_rows = m["record"]
+        # 【v0.83.4】needs_rows 由 False→True（局中才勾友好/录像）→ 立刻补发当前 head。
+        #   旧实现只置标志：head 只在开局发一次，局中开启的客户端 mirror.data 永远是
+        #   None → 后续 rep_rows 全被 webui.rows() 丢弃 → 战报永久卡在第一回合
+        #   （用户 2026-12-11 报"多开试玩台本地战报卡死"）。补发带头部+累计答案，
+        #   镜像收到即追平到当前回合。重连补报 prefs 也走这条 transition。
+        if self.needs_rows and not was and self.on_need_head is not None:
+            try:
+                self.on_need_head()
+            except Exception:          # noqa: BLE001 —— 补发失败不许带崩对局
+                pass
 
     @property
     def needs_rows(self):
@@ -491,6 +505,25 @@ class Room:
             self.last_summary = self.history[-1] if self.history else ""
 
     # ---------- 【v0.76】对局录像 ----------
+    def _send_head_to(self, c):
+        """【v0.83.4】给【单个】客户端补发当前 head（中途开启友好/录像时用）。
+
+        ★ 与 _push_head 同一份 head_payload（带累计答案）—— 客户端收到就把本地
+          累积替换成这一份，从同一串答案重算，立刻追平到当前回合。
+        ★ 还没开局（self.game is None）就什么都不发：开局时 _push_head 会统一发。
+        """
+        with self._lock:
+            g = self.game
+        if g is None:
+            return
+        head = head_payload(g)
+        if not head:
+            return
+        try:
+            c._send({"type": "rep_head", "data": head})
+        except (OSError, ConnectionError):
+            pass
+
     def _push_head(self, game):
         """【v0.76】把"这一局的头部"发给要自己跑引擎的客户端。
 
@@ -874,6 +907,8 @@ class Room:
                 if conn is None:
                     return self._finish(error="房主停掉了对局")
                 ctrl = RemoteController(conn, i + 1)
+                # 【v0.83.4】挂"中途开启友好→补发 head"回调（见 apply_prefs）。
+                ctrl.on_need_head = lambda c=ctrl: self._send_head_to(c)
                 ctrl.addr = ("%s:%d" % (addr[0], addr[1])) if addr else None
                 # 【v0.63】★ 重赛时【按名字把座位复原】。
                 #   用户要求"保留名字，座位等等一系列信息"。只按连接顺序分配的话，

@@ -1701,6 +1701,22 @@ class Game:
         #   分给队友并把死者清零，这里等于把同一批种子【再造一份】还给他。
         #   不要"从队友那里扣回来"—— 那是守恒，用户明确否掉了。
         dead.seeds = seeds
+        # 【v0.83.4】可选规则「冷冻技术」（revive_cryo，默认开＝旧版现状）：
+        #   开 = 带火种/水滴/超防/弱血/免疫/倍耗/鱼腥味等【全部状态】复活；
+        #   关 = 只带种子+生命，其余玩家级状态全清零。
+        #   用户 2026-12-11 裁定扩规则集。knife_played（连切自扣计数）按用户裁定保留。
+        if not self.rules.get("revive_cryo", DEFAULT_RULES["revive_cryo"]):
+            dead.water = 0
+            dead.fire = 0
+            dead.super_def = 0
+            dead.weak_blood = 0
+            dead.immune_turns = 0
+            dead.fishy_by = {}
+            dead.fishy_next_by = {}
+            dead.mult_by = {}
+            dead.mult_next_by = {}
+            self.say("     · 冷冻技术未启用：复活只带种子+生命，"
+                     "火种/水滴/超防/弱血/免疫/倍耗/鱼腥味全清零")
         dead.death_snapshot = None
         # 复活者本回合【没有出牌】，但人已经在场上了 —— 给一株【空】占位，
         #   免得后面任何一处 `p.field.spec` 在"活着但 field 是 None"上炸掉
@@ -3153,7 +3169,10 @@ class Game:
             victims = [t for t in self.players
                        if t is not s and t.alive and t.field is not None
                        and t.field.spec is not EMPTY
-                       and not t.field.cut_gone and not t.field.inert]
+                       and not t.field.cut_gone]
+            # 【v0.83.4】未释放（inert）的植物也计入 m 且同样被毁 ——
+            #   用户 2026-12-11 确认：旧实现 `not inert` 把未释放植物排除在外，
+            #   黑洞收益缩水。毁灭是"除自己外全场每株"，未释放也在场上。
             m = sum(v.field.spec.cost_seed for v in victims)
             mul = getattr(f.spec, "destroy_reward_mul", 0) or 0
             gain = (mul * m) // n_alive if (mul and n_alive) else 0
@@ -3377,10 +3396,14 @@ class Game:
                      "（只有[毁灭]动得了它）"
                      % (p.tag, p.field.spec.name, target.tag, tspec.name))
             return
-        # 目标也是刀叶类，且没进入互挡 → 切不动（非互挡下"无视而不破切者"）
-        if is_knife_class(tspec) and not target.field.cuttable:
+        # 目标也是刀类、【同前段】且没进入互挡 → 切不动（非互挡下"无视而不破切者"）。
+        # 【v0.83.4】加"同前段"闸门：不同序列本来就挡不住（用户 2026-09-28 原话
+        #   "榴莲可直接切除[刀叶][大刀叶]…不同序列本来就挡不住"；2026-12-11 确认 bug）。
+        #   同前段口径与互挡配对 _pair_cut_blocks 一致（刀类皆两位编号，_cur_seg=no[0]）。
+        if (is_knife_class(tspec) and not target.field.cuttable
+                and self._cur_seg(p.field) == self._cur_seg(target.field)):
             self.say("  · %s 的【%s】尝试消除 %s 的【%s】→ "
-                     "对方也是刀叶类且未进入互挡 → 切不动（无视而不破）"
+                     "对方也是同前段刀类且未进入互挡 → 切不动（无视而不破）"
                      % (p.tag, p.field.spec.name, target.tag, tspec.name))
             return
         if half:
@@ -3680,13 +3703,22 @@ class Game:
           射程 / 连切 / 切一半 / 帮谁 这四个判据必须完全一致，不许另写一份。
         """
         asker = by or p
-        ans = self.gather([self._q_cut_target(p, cands, by=by, cond=cond)])
-        idx = ans[asker.idx]
-        if idx is None:
-            return None
-        target = next((c for c in cands if c.idx == idx), None)
-        if target is None:
-            return None
+        # 【v0.83.4】全神贯注：单挑（存活 2 人）且候选唯一 → 切割目标自动锁定，
+        #   不再问 cut_target —— 与攻击侧 _declare_targets 的 duel 分支同一口径。
+        #   用户 2026-12-11 报"全神贯注对刀类选目标不生效"。mode/切一半等
+        #   非"选目标"的题照常问（focus 只免"选目标"这一道）。
+        if self.duel_auto and self.is_duel() and len(cands) == 1:
+            target = cands[0]
+            self.say("%s 的【%s】→ 单挑自动锁定切割目标 %s"
+                     % (asker.tag, p.field.spec.name, target.tag))
+        else:
+            ans = self.gather([self._q_cut_target(p, cands, by=by, cond=cond)])
+            idx = ans[asker.idx]
+            if idx is None:
+                return None
+            target = next((c for c in cands if c.idx == idx), None)
+            if target is None:
+                return None
         # ★★【v0.36】连切【只给刀叶类】（流星锤是刀类但不是刀叶类）。
         same = self._same_name_holders(p, target)
         mode = "single"
@@ -5491,7 +5523,10 @@ class Game:
         这是一次【凭空】的攻击 —— 没有攻击者，所以不走属性免疫 / 无视 / 克制那套。"""
         self.say("*** %s 的火种叠满 %d 个 → 火种爆发！ ***"
                  % (p.tag, FIRE_BURST_AT))
-        p.fire = 0
+        # 【v0.83.4】多次爆发：每次只耗 FIRE_BURST_AT 个（用户 2026-12-11 裁定
+        #   "做成多次爆发"）。旧实现 p.fire=0 一次清零 → 攒 6 也只爆一次。
+        #   超防/已破防闸门仍在耗火种之后判（与旧单次口径一致：被挡也耗）。
+        p.fire -= FIRE_BURST_AT
         f = p.field
         # 【v0.23】★ 超防闸门排在【削防】之前 —— 与 resolve_hit 同一口径。
         #   火种爆发是一次"削防 4"的攻击，属于"普通的那一类"（没有攻击者、
@@ -5922,7 +5957,8 @@ class Game:
         for p in self.players:
             # ★★【v0.83.3】已出局者不再爆发 —— 旧实现只查火种不查 alive，
             #   本回合刚死的人若火种≥3 仍会爆发，等于"死人打人"。
-            if p.alive and p.fire >= FIRE_BURST_AT:
+            # 【v0.83.4】while 多次爆发：叠满几次爆几次（每次耗 FIRE_BURST_AT）。
+            while p.alive and p.fire >= FIRE_BURST_AT:
                 self._fire_burst(p)
         # ⑨【v0.16】人参果爆发：段标记累积≥3 → 本回合场上该段植物全体吃穿透伤害。
         #     与火种爆发一样排在正常攻击之后。
