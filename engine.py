@@ -3260,45 +3260,47 @@ class Game:
                 那就切得动（cuttable），否则切不动（非互挡下切了【不破防】）。
           ③ 小刀叶"连出三次自扣血"：在它【本次出手】之后结算（规则 15.8）。
         """
-        if not self.cut_plans:
-            return
-        self.say("—— 刀叶类：消除结算（排在一切攻击之前）——")
-        # ① 互挡配对（底层自动）
-        self._pair_cut_blocks()
-        # ② 逐株切（顺序同普通攻击）
-        #   【v0.46】排序前先把 field 已经是 None 的人剔掉（排序键要读 spec）。
-        for p in self.cut_plans:
-            if p.field is None:
-                self.say("  · %s 已出局 → 其刀叶不再出手" % p.tag)
-        order = self._attack_order([p for p in self.cut_plans if p.field is not None])
-        for p in order:
-            # 【v0.33】★ 用 .get()：本循环里 _cut_one() 可能把【别人】从 cut_plans
-            #   摘掉（被切成空的植物会 self.cut_plans.pop(target) —— 见 _cut_one）。
-            #   顺序是循环【开始前】算好的，所以这一株可能已经被前面的刀切没了。
-            #   ⚠️ 别改回 self.cut_plans[p]：那是 KeyError（v0.32 的写法在这版会炸）。
-            plan = self.cut_plans.get(p)
-            # 【v0.46】兜底：人已经不在场（field 被回合初清成 None）→ 不能读 spec。
-            #   根因（cut_plans 跨回合残留）已在 phase_bluff 开头清掉，这里只防身。
-            if p.field is None:
-                self.say("  · %s 已出局 → 其刀叶不再出手" % p.tag)
-                continue
-            if plan is None:
-                self.say("  · %s 的【%s】本回合已被切除 → 不再出手"
-                         % (p.tag, p.field.spec.name))
-                continue
-            # 【v0.70】★ 死了也能出手 —— 用户 2026-10-26 推翻了 v0.34 的攻方侧判据
-            #   （"我从来没有说过出局就不出手了"）。
-            if p.field.locked:
-                self.say("  · %s 的【%s】处于【互挡】中 → 丧失废除能力，不再切别人"
-                         % (p.tag, p.field.spec.name))
-                continue
-            if p.field.cut_gone:
-                self.say("  · %s 的【%s】已被切成[空] → 切不动"
-                         % (p.tag, p.field.spec.name))
-                continue
-            for t in plan["targets"]:
-                self._cut_one(p, t, plan["half"], plan.get("exempt") or [])
+        # ★★【v0.83.3】无切时只跳过 ①② 的消除结算，③ 自扣计数仍要跑 ——
+        #   旧实现 `if not cut_plans: return` 把自扣一起跳过，选"不切"成了零代价白嫖。
+        if self.cut_plans:
+            self.say("—— 刀叶类：消除结算（排在一切攻击之前）——")
+            # ① 互挡配对（底层自动）
+            self._pair_cut_blocks()
+            # ② 逐株切（顺序同普通攻击）
+            #   【v0.46】排序前先把 field 已经是 None 的人剔掉（排序键要读 spec）。
+            for p in self.cut_plans:
+                if p.field is None:
+                    self.say("  · %s 已出局 → 其刀叶不再出手" % p.tag)
+            order = self._attack_order([p for p in self.cut_plans if p.field is not None])
+            for p in order:
+                # 【v0.33】★ 用 .get()：本循环里 _cut_one() 可能把【别人】从 cut_plans
+                #   摘掉（被切成空的植物会 self.cut_plans.pop(target) —— 见 _cut_one）。
+                #   顺序是循环【开始前】算好的，所以这一株可能已经被前面的刀切没了。
+                #   ⚠️ 别改回 self.cut_plans[p]：那是 KeyError（v0.32 的写法在这版会炸）。
+                plan = self.cut_plans.get(p)
+                # 【v0.46】兜底：人已经不在场（field 被回合初清成 None）→ 不能读 spec。
+                #   根因（cut_plans 跨回合残留）已在 phase_bluff 开头清掉，这里只防身。
+                if p.field is None:
+                    self.say("  · %s 已出局 → 其刀叶不再出手" % p.tag)
+                    continue
+                if plan is None:
+                    self.say("  · %s 的【%s】本回合已被切除 → 不再出手"
+                             % (p.tag, p.field.spec.name))
+                    continue
+                # 【v0.70】★ 死了也能出手 —— 用户 2026-10-26 推翻了 v0.34 的攻方侧判据
+                #   （"我从来没有说过出局就不出手了"）。
+                if p.field.locked:
+                    self.say("  · %s 的【%s】处于【互挡】中 → 丧失废除能力，不再切别人"
+                             % (p.tag, p.field.spec.name))
+                    continue
+                if p.field.cut_gone:
+                    self.say("  · %s 的【%s】已被切成[空] → 切不动"
+                             % (p.tag, p.field.spec.name))
+                    continue
+                for t in plan["targets"]:
+                    self._cut_one(p, t, plan["half"], plan.get("exempt") or [])
         # ③ 小刀叶自扣血（放在最后统一判，与"它是否切成功"无关 —— 规则 15.8 是"出了三次"）
+        #   ★【v0.83.3】移到 if 外：选"不切"（cut_plans 为空）也要计数自扣。
         self._knife_self_wound()
         # 兑现伤害（自扣血也是伤害）
         self._flush_damage()
@@ -5180,14 +5182,13 @@ class Game:
         hi = t.get("hi", 5)
         odd_from = t.get("odd_from", 7)
         # 先定"归哪一段"：X ≤ hi + 1（含 X=6）→ 第一段；否则 X ≥ odd_from 的第二段。
-        #   ★★ 为什么是 hi + 1：用户 2026-09-30 拍板"X=6 按 5 算（落第一段、无闪击）" ——
-        #      X=6 是原稿两段之间的空档（[0,5] 与 {7,9,11,…} 都不含 6），
-        #      用户把它判给第一段；而第一段的效果本身就是"暴=X、防=c+X"，
-        #      所以 X=6 直接按【6 的价值】算（= 暴6、防 5+6=11），
-        #      只是【不带】闪击 —— 与"按 5 算"在"落在第一段、无闪击"这两点一致。
+        #   ★★ X=6 是原稿两段之间的空档（[0,5] 与 {7,9,11,…} 都不含 6）。
+        #      用户 2026-09-30 拍板"X=6 按 5 算"，2026-12-11 复核确认【字面义】：
+        #      效果整体按 X=5 算（暴5、防 c+5、无闪击）；耗种仍按实际 6 扣（调用方）。
+        #      （v0.83.3 修正：旧实现把 6 代入第一段公式得暴6防11，与"按 5 算"不符。）
         if spent <= hi + 1:
-            # 第一段：暴 = X、防 = c + X、无闪电一击
-            x = spent
+            # 第一段：暴 = X、防 = c + X、无闪电一击；X=6 按 5 算（封顶到 hi）。
+            x = min(spent, hi)
             return (c + x, x, False)
         # 第二段：效果按【向下取的奇数】算（偶数 −1；奇数不变）。
         if t.get("effect_floor_to_odd") and spent % 2 == 0:
@@ -5227,9 +5228,12 @@ class Game:
         #     ⚠️ 但自扣血【不该】被自己的超防挡住（自己烧自己）——
         #        原稿没说，本轮按"直接扣"处理（super_pierce=True）。
         if spec.self_wound_hp:
-            p.hp -= spec.self_wound_hp
-            if p.hp < 0:
-                p.hp = 0
+            # ★★【v0.83.3】走 _hurt + 当场 _flush_damage，不再直接 p.hp -= n。
+            #   自扣是【代价】不是"挨打"：不触发[弱血]（weak_ok=False）；
+            #   也不被自己的超防挡（super_pierce=True，自己烧自己）。
+            #   必须当场兑现：否则自扣致死会绕过死亡流程（不记快照/不摘环/不瓜分种子）。
+            self._hurt(p, spec.self_wound_hp, super_pierce=True, weak_ok=False)
+            self._flush_damage()
             self.say("%s 的【%s】释放时自扣 %s 条命（现有%s）"
                      % (p.tag, spec.name, self.hp_str(spec.self_wound_hp), p.hp_text()))
 
@@ -5746,7 +5750,10 @@ class Game:
         # 【2026-10-25】"用 1 水滴抵掉喷菇那半条命"也落在【加血】这一步：
         #   声明期只回答"要不要"（见 phase_bluff ①b），退血与扣水滴在这里做。
         for p in list(self.water_hp_plans):
-            if not p.alive or p in self.released is False or p.field is None:
+            # ★★【v0.83.3】被切后统一不退回（血不退、水滴不耗）—— 与"被切不退种子"同构。
+            #   旧写法 `p in self.released is False` 是链式比较恒 False，被切的人
+            #   （已移出 released）照样退血又扣水。改成与下一段加血同一判据。
+            if not p.alive or p not in self.released or p.field is None:
                 continue
             cost = p.field.spec.cost_hp
             if cost <= 0 or p.water <= 0:
@@ -5913,7 +5920,9 @@ class Game:
         # ⑧【v0.10】火种爆发：所有攻击结算完之后，额外挨一次削防 4 的攻击。
         #     放在这里（而不是释放的瞬间）是因为它是"额外的"—— 排在正常攻击之后。
         for p in self.players:
-            if p.fire >= FIRE_BURST_AT:
+            # ★★【v0.83.3】已出局者不再爆发 —— 旧实现只查火种不查 alive，
+            #   本回合刚死的人若火种≥3 仍会爆发，等于"死人打人"。
+            if p.alive and p.fire >= FIRE_BURST_AT:
                 self._fire_burst(p)
         # ⑨【v0.16】人参果爆发：段标记累积≥3 → 本回合场上该段植物全体吃穿透伤害。
         #     与火种爆发一样排在正常攻击之后。
@@ -6205,6 +6214,14 @@ class Game:
         if is_jingang(defender.spec) and \
                 attacker.spec.has_uncut(1, self._cur_seg(attacker)):
             defender.broken = True
+            # ★★【v0.83.3】免切① 的对价对【噬魂类】同样敞开大门 —— 与下面
+            #   "无视标签 / 特殊克制"两条分支同构：防御被绕过 → 暴门槛不卡，走吞噬。
+            #   旧实现漏了这条路由，龙舌兰（暴14）打金刚刀叶（防20）被当普攻削防，
+            #   不吞不夺种不回血。
+            if a.is_devour:
+                self.say("%s：【%s】持有【免切①】→ 无视【%s】的防御，噬魂的大门敞开"
+                         % (desc, attacker.spec.name, defender.spec.name))
+                return self._devour_hit(attacker, defender, bypass=True)
             self.say("%s：【%s】持有【免切①】→ 无视【%s】的防御（视其防值为 0），"
                      "直击 —— %s"
                      % (desc, attacker.spec.name, defender.spec.name,
@@ -6830,6 +6847,11 @@ class Game:
         if set(tags) & set(a.ignored_tags()):
             return True          # 防御被绕过 → 暴门槛不卡
         if defender.spec.name in a.ignore_plants:
+            return True
+        # ★★【v0.83.3】免切① 的对价（与 resolve_hit 同一道门）：金刚刀叶 + 攻方在
+        #   免切段内 → 防御被绕过，噬魂门槛不卡。漏了这条预览会说"吞不动"、结算却吞得动。
+        if is_jingang(defender.spec) and \
+                attacker.spec.has_uncut(1, self._cur_seg(attacker)):
             return True
         if a.bao <= max(0, defender.fang - defender.fang_aux):
             return False         # 暴门槛没过
