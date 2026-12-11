@@ -1149,7 +1149,6 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._json({"ok": False, "err": "空内容"})
             try:
-                import paths
                 os.makedirs(os.path.dirname(paths.CRASH_LOG), exist_ok=True)
                 with open(paths.CRASH_LOG, "a", encoding="utf-8", newline="\n") as f:
                     f.write(text.rstrip() + "\n")
