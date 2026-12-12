@@ -23,6 +23,8 @@
 
 import json
 import os
+import tempfile
+import threading
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -57,6 +59,8 @@ REPLAY_DIR = os.path.join(USERDATA_DIR, "对局录像")
 #     看到、直接改、直接拷走发给作者，不需要另做导出按钮。
 CODEX_TEXT_FILE = os.path.join(USERDATA_DIR, "图鉴文案.json")
 OPTIONS_FILE = os.path.join(CACHE_DIR, "options.json")
+# 【v0.83.5】options.json 的读-改-写要串起来（见 save_options 的注释）。
+_OPT_LOCK = threading.RLock()
 CRASH_LOG = os.path.join(CACHE_DIR, "crash.log")
 BACKUP_DIR = os.path.join(CACHE_DIR, "_backup")
 UPDATE_TMP = os.path.join(CACHE_DIR, "_update_tmp")
@@ -197,27 +201,46 @@ def save_options(namespace, patch):
     三个服务（webui / netserver 控制台 / 试玩台）可能同时跑，所以是
     "先读整份 → 只改自己那段 → os.replace 原子替换"，不会写到一半被别人读到。
     ★ 不做 localStorage 双写兼容 —— 配置只留一处。
+
+    ★★【v0.83.5】原注释"不会写到一半被别人读到"只对【读】成立，对【写】是错的：
+      两个写者同时进来时，(a) 读-改-写之间没有锁 → 后写的覆盖先写的；
+      (b) 所有人共用**同一个** `options.json.tmp` → 两个文件句柄往同一个 tmp 里
+      写，落盘后变成两段 JSON 拼在一起（`{"host":{...}}\n}`），`json.load`
+      报 `Extra data`，而 `load_options` 把它吞成 `{}` —— 于是所有设置静默归零。
+      现在：进程内一把可重入锁串起整个读-改-写，tmp 用 `mkstemp` 每次独立命名。
+      （桌面端多进程同时写仍无锁，但两个入口都在同一进程时会先被这把锁串住。）
     """
     ensure_dirs()
-    data = load_options()
-    cur = data.get(namespace, {})
-    if not isinstance(cur, dict):
-        cur = {}
-    cur.update(patch or {})
-    data[namespace] = cur
-    tmp = OPTIONS_FILE + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, OPTIONS_FILE)
-        return True
-    except OSError as e:
-        print("[paths] 写选项缓存失败：%s" % e)
+    with _OPT_LOCK:
+        data = load_options()
+        cur = data.get(namespace, {})
+        if not isinstance(cur, dict):
+            cur = {}
+        cur.update(patch or {})
+        data[namespace] = cur
+        fd = tmp = None
         try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
+            fd, tmp = tempfile.mkstemp(prefix="options.", suffix=".tmp",
+                                       dir=CACHE_DIR)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                fd = None
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, OPTIONS_FILE)
+            return True
+        except OSError as e:
+            print("[paths] 写选项缓存失败：%s" % e)
+            return False
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if tmp is not None:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
 
 # 模块被 import 时就迁移：任何入口（webui / netserver / playtest / replay）

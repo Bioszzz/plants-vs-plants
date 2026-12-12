@@ -1887,8 +1887,13 @@ class Game:
                 skip -= 1          # 这条是快进重放的，已经在 carry 里记过了
                 continue
             v = answers.get(q.player_idx, _MISSING)
-            row = {"r": self.round, "ph": self._phase, "k": q.kind,
-                   "who": q.player_idx,
+            # 【v0.83.5】`i` = 这条答案在整局 answers 里的下标。
+            #   给增量重发（rep_rows）与中途补发 head（rep_head）去重用：
+            #   head 里已经带着这一批、随后 rows 又发一次同一批的话，
+            #   客户端按 i 就能认出"这条我有了"，不会把同一题算两次
+            #   （重复答案会让本地重算在第 N 题错位 → 整局战报作废）。
+            row = {"i": len(lst), "r": self.round, "ph": self._phase,
+                   "k": q.kind, "who": q.player_idx,
                    "v": None if v is _MISSING else answer_out(v)}
             if v is _MISSING:
                 row["miss"] = True     # 该答却没答（异常路径，回放时不肯吃）
@@ -2011,6 +2016,11 @@ class Game:
                 except Exception:       # noqa: BLE001 —— 见 __init__ 里的说明
                     pass
         if not self.over:
+            # ★【v0.83.5】平局也是"一局结束"：以前只 say 不置 over，
+            #   客户端 / 录像的结束判据是 over（见 state() 的 winner/winners），
+            #   于是打到 200 回合时界面还停在"进行中"，谁也点不了结束。
+            self.over = True
+            self.winners = []
             self.say("达到 %d 回合上限，判定平局（防止死循环的保护阀）。" % MAX_ROUNDS)
         return self.winner
 
@@ -2374,6 +2384,27 @@ class Game:
                 self._batch_end()
 
     # ---------- 批 1 · 释放 ----------
+    def _self_wound_ok(self, p):
+        """【v0.83.5】[自扣血] 也是【代价】，与小喷菇的 cost_hp 同口径：付不起就不成立。
+
+        ★ 用户 2026-12-11："小喷菇的扣血能防止自杀（hp−1 ≤ 0 就变空），
+          过载喇叭花却能自杀" —— 47 的 [自扣0.5血] 在释放时兑现，
+          以前 hp=1 释放 → hp=0 直接死，等于拿一条命换一次攻击。
+          判据与出牌段（phase_choose 的 `die`）一字不差：
+          `p.hp - 自扣 <= 0` → 付不起 → 本回合按【不释放】处理（不扣血、不生效）。
+        """
+        spec = p.field.spec
+        return not (spec.self_wound_hp and p.hp - spec.self_wound_hp <= 0)
+
+    def _refuse_self_wound(self, p, how):
+        """付不起 [自扣血] 时的统一出口：按【不释放】处理，并且把原因讲明白。"""
+        spec = p.field.spec
+        p.field.stand_down()
+        self.say("%s 付不起【%s】的代价（%s时自扣 %s 条命会致死，现有%s）"
+                 "→ 按不释放处理（属性归零、没有任何效果）"
+                 % (p.tag, spec.name, how, self.hp_str(spec.self_wound_hp),
+                    p.hp_text()))
+
     def _declare_release(self, battle):
         """场上植物的玩家【全部】同时决定释放与否。
 
@@ -2388,6 +2419,9 @@ class Game:
         if battle:
             self.say("—— 战斗！爽：所有植物默认释放，略过释放确认 ——")
             for p in onfield:
+                if not self._self_wound_ok(p):
+                    self._refuse_self_wound(p, "【战斗！爽】")
+                    continue
                 self.released.add(p)
                 self._apply_release(p)
             return self._batch_end()
@@ -2398,6 +2432,9 @@ class Game:
         for p in onfield:
             spec = p.field.spec
             if spec.must_release or is_immortal(spec):
+                if not self._self_wound_ok(p):
+                    self._refuse_self_wound(p, "自动")
+                    continue
                 self.released.add(p)
                 if is_immortal(spec):
                     p.field.forced_release = True
@@ -2408,6 +2445,9 @@ class Game:
                              "不给不释放的选项）" % (p.tag, spec.name))
                 self._apply_release(p)
             elif p in gate_bound:
+                if not self._self_wound_ok(p):
+                    self._refuse_self_wound(p, "自动")
+                    continue
                 self.released.add(p)
                 p.field.forced_release = True
                 self.say("%s 的【%s】自动释放（场上存在【猪笼草】队友门 —— "
@@ -2419,7 +2459,10 @@ class Game:
         if need:
             ans = self.gather([self._q_release(p) for p in need])
             for p in need:
-                if ans[p.idx]:
+                if ans[p.idx] and not self._self_wound_ok(p):
+                    # ★【v0.83.5】选了释放，但 [自扣血] 付不起 → 同小喷菇：不成立
+                    self._refuse_self_wound(p, "释放")
+                elif ans[p.idx]:
                     self.released.add(p)
                     self._apply_release(p)
                 else:
@@ -2450,10 +2493,16 @@ class Game:
     def _declare_misc(self):
         """同层四道题：水滴 / 队友连接 / 复活 / 聚电 —— 互不看结果。
 
-        四道题都可能因为【勾取】改由勾取者答，所以整批排在批 2 之后。
+        ★ 队伍连接 / 复活 / 聚电 都可能因为【勾取】改由勾取者答，所以整批排在
+          批 2 之后。但【水滴】两问（抵命 / 加固）【不代答】—— 见 _declare_water。
         """
+        # ★【v0.83.5】收来的那一株（原主没释放）的两问也归【原主】，
+        #   所以名单要把它算进来；否则"一个已释放的人都没有"时整批会被跳过，
+        #   连"抵不抵半条命"都问不到（修前就是这个样子）。
+        _hk = self._hook_act_map()
         water = [p for p in self.players
-                 if p.alive and p in self.released and self._water_budget(p) > 0]
+                 if p.alive and p.field is not None and self._water_budget(p) > 0
+                 and (p in self.released or p in _hk)]
         friend_qs, friend_ctx = self._friend_questions()
         revivers = [p for p in self.players
                     if p.alive and p in self.released and p.field is not None
@@ -2478,19 +2527,72 @@ class Game:
         """本回合能花的【水】的上限 = 手上 + 本回合即将产出的那 +1（水滴草）。
 
         产水滴与花水滴都在【辅助防】同一步，先产出、后花费，所以这 1 滴当回合花得掉。
+
+        ★【v0.83.5】"收来的那一株"也要算进【支配者】的预算：结算时它的 +1 记在
+          `_holder` 账上（见 _apply_effects_phase），声明期却只看自己的那株 →
+          支配者少 1 滴预算、这 1 滴当回合永远花不掉（用户 2026-12-12 判为 bug）。
         """
-        gain = p.field.spec.water_gain if (p in self.released and p.field) else 0
+        gain = 0
+        if p in self.released and p.field is not None:
+            gain += p.field.spec.water_gain
+        for q in self._acting_players():
+            if q is p or q.field is None:
+                continue
+            if getattr(q.field.spec, "water_gain", 0) and self._holder(q) is p:
+                gain += q.field.spec.water_gain
         return p.water + gain
+
+    def _water_hp_refund(self, p):
+        """【v0.83.5】抵命落地：花 1 个水滴，把【出牌时】扣掉的 cost_hp 半条命退回。
+
+        ★★ 为什么必须能"当场退"：退血原本只写在【治疗】那一步，而 [勾取] 的
+          兑现是"这一株第一次做事的那一步"（`_hook_pass` 里按
+          `_first_action_stage` 过滤）——没释放的喷菇第一次做事是普通攻击，
+          比治疗晚。治疗时它还不是 `_acting_set()` 的人，等到兑现才拿到答案，
+          这时治疗早跑过去了 → 抵了命却一分血不退（A/B 实测完全相同）。
+          所以凑成这个共用入口：【治疗】那一步调它，`_hook_pass` 里也调它。
+        返回是否真退（判据同治疗段：不是喷菇/大喷菇、没有 cost_hp、
+        没水滴 → 不退）。
+        """
+        if p.field is None:
+            return False
+        cost = p.field.spec.cost_hp
+        if cost <= 0 or p.water <= 0:
+            return False
+        p.water -= 1
+        p.hp += cost
+        self.say("%s 用 1 个水滴抵掉【%s】的半条命代价 → 生命退回 %s，"
+                 "剩余水滴%d"
+                 % (p.tag, p.field.spec.name, p.hp_text(), p.water))
+        return True
 
     def _declare_water(self, water):
         """水滴：抵命 + 加固。两问同一批，花的是同一笔水。
 
         ★★ 加固的预算必须【扣掉抵命那 1 个】—— 否则声明"抵命 1 + 加固全部"
           会在结算时被 min(n, 手上水) 静默截断（旧版就是这么错的）。
+        ★★【v0.83.5·口径更正】两问都问【原主自己】，支配者都不代答 ——
+          用户 2026-12-12："这里支配者是不用代原主答抵命题的，抵命题是原主
+          自己答。支配者不用答自己的抵命题因为它本来就不扣血。"
+          以及："勾走水滴草后，支配者自己也会加水滴；支配者的加固题答的是
+          自己的加固题。"
+          · 抵命：扣的是原主的血、花的是原主的水，而且他不知道勾取会不会成功，
+            所以不管释不释放都得先答。
+          · 加固：加出来的防护的是【原主】的家（被勾走也一样），所以也归原主。
+          · 支配者那边的"水滴"来自他收走的水滴草产出（`_holder` 归他），
+            他答加固时花的是那笔水、加的是【他自己】那株的防。
         """
-        hp_list = [p for p in water
-                   if p.field.spec.cost_hp > 0
-                   and p.field.spec.name in WATER_FUELS]
+        # 抵命：原主自己答。两类人要问：
+        #   ① 已释放的水滴类（会在【治疗】退血）；
+        #   ② 本回合【没释放、但按勾取方案会替它出手】的水滴类 ——
+        #      兑现比治疗晚，答案先收下，退血改在 `_hook_pass` 里做。
+        #      不释放又没被勾的株不问：那一分血本来就不该退。
+        hook_act0 = self._hook_act_map()
+        hp_list = [p for p in self.players
+                   if p.alive and p.field is not None
+                   and p.field.spec.cost_hp > 0
+                   and p.field.spec.name in WATER_FUELS
+                   and (p in self.released or p in hook_act0)]
         if hp_list:
             self.say("—— 水滴：抵命（声明）——")
             ans = self.gather([self._q_water_hp(p) for p in hp_list])
@@ -2498,7 +2600,8 @@ class Game:
                 if ans[p.idx]:
                     self.water_hp_plans[p] = True
                     self.say("%s 声明：用 1 个水滴抵掉【%s】的半条命代价"
-                             "（退血在【加血】那一步落地）"
+                             "（退血在【加血】那一步落地；若它没释放、被勾走，"
+                             "改在勾取兑现时退）"
                              % (p.tag, p.field.spec.name))
         budgets = {}
         for p in water:
@@ -2507,18 +2610,17 @@ class Game:
                 b = max(0, b - 1)          # 抵命已经占掉 1 个
             budgets[p] = b
         todo = [p for p in water if budgets[p] > 0]
-        if not todo:
-            return
-        self.say("—— 水滴：加固（声明）——")
-        ans = self.gather([self._q_water_def(p, budgets[p]) for p in todo])
-        for p in todo:
-            n = ans[p.idx]
-            if not n or n <= 0:
-                continue
-            n = min(int(n), budgets[p])
-            self.water_def_plans[p] = n
-            self.say("%s 声明：花 %d 个水滴加固（真扣与加防在【辅助防】那一步落地）"
-                     % (p.tag, n))
+        if todo:
+            self.say("—— 水滴：加固（声明）——")
+            ans = self.gather([self._q_water_def(p, budgets[p]) for p in todo])
+            for p in todo:
+                n = ans[p.idx]
+                if not n or n <= 0:
+                    continue
+                n = min(int(n), budgets[p])
+                self.water_def_plans[p] = n
+                self.say("%s 声明：花 %d 个水滴加固（真扣与加防在【辅助防】那一步落地）"
+                         % (p.tag, n))
 
     def _declare_revive(self, holders):
         """161 生命之花：救谁 / 转加血 —— 在声明期问，结算期只兑现。
@@ -2564,18 +2666,28 @@ class Game:
         chargers = [p for p in self.players
                     if p.alive and p in self.released and p.field is not None
                     and p.field.spec.charge]
-        if chargers:
+        # ★【v0.83.5】没有"已释放的充能株"时，这一批也不能整批跳过：
+        #   被[勾取]/[聚电]收走的那一株可能可充能，而"充几颗由支配者决定"
+        #   （《结算顺序》4.4-6）。原先 chargers 为空 → 连条件充能题都不下发，
+        #   支配者答不了、收来的株永远 0 充能（用户 2026-12-11 判为 bug）。
+        _cond_charge = any(ow.field is not None and not ow.field.cut_gone
+                           and ow.field.spec.charge
+                           for ow in self._hook_act_map()) \
+            or any(f.spec.charge and not f.cut_gone and f.player is not c
+                   for c, fs in self.absorb_plans.items() for f in fs)
+        if chargers or _cond_charge:
             self._batch_start("—— 充能 ——")
-            ans = self.gather([self._q_charge(p) for p in chargers])
-            for p in chargers:
-                spent = ans.get(p.idx)
-                if not isinstance(spent, int) or isinstance(spent, bool):
-                    spent = 0
-                # 记下充能【之前】的数值：勾取 / 聚电兑现后可能要按新方案重做
-                f = p.field
-                f.pre_charge = (f.fang, f.bao, getattr(f, "flash_chain", False))
-                f.pre_charge_seeds = p.seeds
-                self._do_charge(p, spent)
+            if chargers:
+                ans = self.gather([self._q_charge(p) for p in chargers])
+                for p in chargers:
+                    spent = ans.get(p.idx)
+                    if not isinstance(spent, int) or isinstance(spent, bool):
+                        spent = 0
+                    # 记下充能【之前】的数值：勾取 / 聚电兑现后可能要按新方案重做
+                    f = p.field
+                    f.pre_charge = (f.fang, f.bao, getattr(f, "flash_chain", False))
+                    f.pre_charge_seeds = p.seeds
+                    self._do_charge(p, spent)
             self._hook_cond_charge()        # 勾取者的"如果勾到就充几颗"
             self._absorb_cond_charge()      # 聚电支配者的"如果收到就充几颗"
             self._batch_end()
@@ -2726,8 +2838,11 @@ class Game:
     def _declare_splash_cat(self):
         """溅射与猫尾草同层：两者都只看批 5 的目标（谁打谁）。"""
         cat_splits = getattr(self, "_cat_splits", []) or []
-        splash_any = any(p in self.plans and p.field is not None
-                         and p.field.spec.attack.splash for p in self.players)
+        # ★【v0.83.5】判据换成"这回合真的会结算"：被[勾取]且原主没释放的那一株
+        #   也要溅射（题问支配者）。原来只认 `p in self.plans`（= 原主声明过目标）
+        #   → 收来的溅射株连这一批都不开。
+        splash_any = any(p.field is not None and p.field.spec.attack.splash
+                         for p in self._acting_players())
         if not (cat_splits or splash_any):
             return
         self._batch_start("—— 溅射 · 猫尾草 ——")
@@ -2776,9 +2891,10 @@ class Game:
         要把**全部**「谁打谁」都看完才决定切谁：攻击目标、溅射的两侧、
         猫尾草的左右分配、闪电链往哪一侧弹 —— 这些全是"打谁"，都在它前面。
         """
-        cutters = [p for p in self.players
-                   if p.alive and p in self.released and p.field is not None
-                   and is_knife_class(p.field.spec)]
+        # ★【v0.83.5】同 _cut_declare_phase：收来的刀叶（原主没释放）也算，
+        #   它那一份题问支配者；只认 released 会让整批都不开。
+        cutters = [p for p in self._acting_players()
+                   if is_knife_class(p.field.spec)]
         if not cutters:
             return
         self._batch_start("—— 消除 / 废除 ——")
@@ -2799,10 +2915,30 @@ class Game:
           旧写法 `len(cands) == 1 → 直接 plans[p] = [cands[0]]`，玩家连"不打"都选不了。
         ★ 名单上一个人都没有（`attack_cands` 空）→ 播一句、不落地（plans 里没有它 = 不出手）。
         """
+        # 【R】这里读 released 是对的（原主自己那份点名题只在"它释放了"时问）；
+        #   被收走的走向下面的 forced，由支配者答。
         named = [p for p in self.players
                  if p.alive and p in self.released and p.field is not None
                  and getattr(p.field.spec, "named_hit", ())]
-        if not named:
+        # ★【v0.83.5】原主【没释放】但被[勾取]/[聚电]收走的点名株，也要进这一批 ——
+        #   它成[空]却照样由支配者出手（《结算顺序》4.4-6），而"点名打谁"
+        #   正是支配者该继承的那道题（v0.70 的老口径：勾取继承全部轮询）。
+        #   以前这个名单只认 released，新批没考虑勾取 → 收来的玉米/火龙果
+        #   连题都不出，一击静默落空（用户 2026-12-12 判为不规范）。
+        forced = []
+        for ow in self._hook_act_map():
+            if ow in self.released or not ow.alive or ow.field is None:
+                continue
+            if getattr(ow.field.spec, "named_hit", ()) and ow not in forced:
+                forced.append(ow)
+        for c, fs in self.absorb_plans.items():
+            for f in fs:
+                ow = f.player
+                if ow in self.released or not ow.alive or ow.field is not f:
+                    continue
+                if getattr(f.spec, "named_hit", ()) and ow not in forced:
+                    forced.append(ow)
+        if not named and not forced:
             return
         self._batch_start("—— 植之控伤（玉米爆裂弹 · 火龙果）——")
         qs, askers = [], []
@@ -2831,7 +2967,8 @@ class Game:
                     self.say("%s 释放【%s】→ 空目标（名单上的人一个都不打）"
                              % (p.tag, p.field.spec.name))
         # 这两株被[勾取] / [聚电] 时，支配者也要各答一份条件方案
-        only = set(named)
+        # （含"原主没释放、被收走"的那几株 —— 见上面 forced 的说明）
+        only = set(named) | set(forced)
         self._hook_target_questions(only=only)
         self._apply_absorbed_targets(self._absorbed_target_questions(only=only))
         self._batch_end()
@@ -2842,9 +2979,20 @@ class Game:
         ★ 链弹向哪一侧也是"打谁"的一种，所以它跟溅射 / 猫尾草同属"目标类表态"，
           必须在【消除 / 废除】之前问完。
         """
-        flash_any = any(p.alive and p in self.released and p.field is not None
-                        and getattr(p.field, "flash_chain", False)
-                        for p in self.players)
+        # ★【v0.83.5】判据从 `released` 换成"这回合真的会结算"：
+        #   被[勾取]收走、由支配者替它释放的那一株【也带闪电一击】，
+        #   原来这里只认 released → 整批不开，它的链一次都没弹过
+        #   （用户 2026-12-12："和攻击一样，复用逻辑"）。
+        flash_any = False
+        for p in self._acting_players():
+            if getattr(p.field, "flash_chain", False):
+                flash_any = True
+                break
+            # 未释放 → stand_down 把 flash_chain 归零了，按它自己的 spec 算
+            if p not in self.released \
+                    and getattr(p.field.spec.attack, "flash", False):
+                flash_any = True
+                break
         if not (flash_any or self.absorb_plans or self.hook_plans):
             return
         self._batch_start("—— [闪电一击] ——")
@@ -2924,9 +3072,10 @@ class Game:
           已经播出去了，番茄才被问；用户 2026-10-18 报："我在选择目标时已经
           能看到杨桃选择目标的公告了"。现在题面并进 ③ 那一批，收齐后才一起公告。
         """
-        friends = [p for p in self.players
-                   if p.alive and p in self.released
-                   and p.field is not None and p.field.spec.link_friend]
+        # ★【v0.83.5】收来的那一株（原主没释放、被[勾取]）也要连人 ——
+        #   支配者替它释放；它自己没有"连谁"的声明，所以只出 cond 那一道题。
+        friends = [p for p in self._acting_players()
+                   if p.field.spec.link_friend]
         if not friends:
             return [], {}
         two_groups = (len(self.team_groups()) == 2)
@@ -2942,7 +3091,8 @@ class Game:
             merge = [c.idx for c in cands
                      if two_groups and not self.same_team(p, c)] if not gates else []
             allow_empty = not gates
-            questions.append(self._q_friend(p, cands, gates, allow_empty, merge))
+            if p in self.released:
+                questions.append(self._q_friend(p, cands, gates, allow_empty, merge))
             ctx[p] = {"cands": cands, "gates": gates, "plan": True, "merge": merge}
         return questions, ctx
 
@@ -2998,6 +3148,10 @@ class Game:
         self.say("—— 队友连接：声明要连接谁 ——")
         for p, info in ctx.items():
             if p.field is None:                 # 防御：理论上不会（同一批内没人会死）
+                continue
+            if p not in self.released:
+                # 【v0.83.5】原主没释放、被勾走的那一株：自己没有声明，
+                #   落地走 cond_plans["friend"]（勾取兑现时才盖）。
                 continue
             spec = p.field.spec
             cands, gates = info["cands"], info["gates"]
@@ -3218,9 +3372,10 @@ class Game:
         ★ 判定与刀类共用 _is_uncuttable（[不灭] 挡得住），但【不吃】
           "刀叶类未互挡切不动"那一条 —— 这两株不是刀，没有互挡关系。
         """
-        casters = [p for p in self.players
-                   if p.alive and p in self.released and p.field is not None
-                   and getattr(p.field.spec, "named_void", ())]
+        # 【v0.83.5】取人走 `_acting_players()`：原主没释放、但被[勾取]收走的那一株
+        #   也照样"照常结算"（规则 16.12），它这一记【点名废除】理应照样落下。
+        casters = [p for p in self._acting_players()
+                   if getattr(p.field.spec, "named_void", ())]
         if not casters:
             return
         self.say("—— 点名废除（玉米爆裂弹 · 火龙果；排在刀类之前）——")
@@ -3475,11 +3630,13 @@ class Game:
 
         口径：同一个玩家【本局内】累计释放过三次小刀叶 → 第 3 次那一刻自扣半条命。
         ★ 0.5 条命 = 1 个半命单位（用户 2026-09-28："0.5 就是半条命"）。
-        ★ 只算【本回合释放了的】（未释放 = 没发动，不算"出过"）——
+        ★ 只算【本回合真的出效果了的】（未释放 = 没发动，不算"出过"）——
           规则 15.8 说的是"连出三次[小刀叶]"，不释放等于没出效果。
+        ★【v0.83.5】被[勾取]/[聚电]收走、由支配者替它释放的那一株也算"出过"：
+          它的切会真的落地，代价却原来一分不付（用户 2026-12-12：代价跟效果走）。
         """
-        for p in self.players:
-            if p not in self.released or not p.alive:
+        for p in self._acting_players():
+            if not p.alive:
                 continue
             if p.field is None or p.field.spec.name != "小刀叶":
                 continue
@@ -3501,23 +3658,36 @@ class Game:
            因为每一发的目标可能不同，两侧也就不同，这一层没法一次问完。）
         ★ 两侧为空（存活不足 3 人 / 一侧就是自己）→ 这一发不问。
         """
-        slots = {}      # 第几发 -> [(玩家, 目标, [两侧])]
-        for p in self.players:
-            if p not in self.plans:
-                continue
+        slots = {}      # 第几发 -> [(玩家, 目标, [两侧], 勾取者或 None)]
+        hook_act = self._hook_act_map()
+        # ★【v0.83.5】判据换成"这回合真的会结算"：
+        #   原主没释放、被[勾取]收走的那一株也要溅射，题问支配者（cond 那一份）。
+        #   原来这里 `if p not in self.plans: continue` → 收来的溅射株一次都不溅，
+        #   而且连题都不出（用户 2026-12-12："和攻击一样，复用逻辑"）。
+        for p in self._acting_players():
             if not p.field.spec.attack.splash:
                 continue
             for k, t in enumerate(self._plan_targets(p)):
                 sides = self.ring_neighbors(t, exclude=p)
                 if sides:
-                    slots.setdefault(k, []).append((p, t, sides))
+                    slots.setdefault(k, []).append((p, t, sides, None))
+            hk = hook_act.get(p)
+            if hk is not None and p not in self.released:
+                ctg = self._cond_target_players(p, hk) or []
+                for k, t in enumerate(ctg):
+                    sides = self.ring_neighbors(t, exclude=p)
+                    if sides:
+                        slots.setdefault(k, []).append((p, t, sides, hk))
         if not slots:
             return
         for k in sorted(slots):
             batch = slots[k]
-            ans = self.gather([self._q_splash(p, t, sides) for p, t, sides in batch])
-            for p, t, sides in batch:
-                picked = [s for s in sides if s.idx in ans[p.idx]]
+            own = [x for x in batch if x[3] is None]
+            cond = [x for x in batch if x[3] is not None]
+            ans = self.gather([self._q_splash(p, t, sides)
+                               for p, t, sides, _hk in own]) if own else {}
+            for p, t, sides, _hk in own:
+                picked = [s for s in sides if s.idx in ans.get(p.idx, [])]
                 if picked:
                     self.splash_plans[(p.idx, k)] = picked
                     self.say("%s 声明：对 %s 造成伤害后 → 向 %s 溅射（暴%d·伤%s条命）"
@@ -3525,6 +3695,19 @@ class Game:
                                 SPLASH_BAO, self.hp_str(SPLASH_DAMAGE)))
                 else:
                     self.say("%s 声明：对 %s 不溅射" % (p.tag, t.tag))
+            if not cond:
+                continue
+            got = self.gather_by_batches(
+                [self._q_splash(p, t, sides, by=hk, cond=True)
+                 for p, t, sides, hk in cond])
+            for n, (p, t, sides, hk) in enumerate(cond):
+                picked = [s for s in sides if s.idx in (got.get(n) or [])]
+                self.cond_plans.setdefault((hk.idx, p.idx), {}) \
+                    .setdefault("splash", {})[k] = picked
+                self.say("%s 声明：如果勾取成功 → 对 %s 造成伤害后%s"
+                         % (hk.tag, t.tag,
+                            ("向 %s 溅射" % "、".join(s.tag for s in picked))
+                            if picked else "不溅射"))
 
     def _flash_declare_phase(self):
         """【v0.38】[闪电一击] 声明：闪电链向【两侧之一】弹出（用户 2026-09-30：
@@ -3594,9 +3777,16 @@ class Game:
             #   （原主人没释放 / 没选目标），但"收来了打谁"这道题是支配者答的，
             #   所以不能再用 `p not in self.plans` 一刀切掉。
             ab_apps = absorb_apps.get(id(p.field), [])
-            if p not in self.plans and not ab_apps:
+            # ★【v0.83.5】被[勾取]但原主没释放的那一株：它自己没有目标声明
+            #   （没释放 = 没声明），可"链弹向哪一侧"是支配者答的 —— 不能在这里
+            #   一刀切掉，否则收来的闪击株一次链都不弹（用户 2026-12-12）。
+            if p not in self.plans and not ab_apps and p not in hook_act:
                 continue
-            own_flash = bool(getattr(p.field, "flash_chain", False))
+            # 未释放 → stand_down 已把 flash_chain 归零；按它自己的 spec 补回来看
+            own_flash = bool(getattr(p.field, "flash_chain", False)) \
+                or (p not in self.released
+                    and bool(getattr(p.field.spec.attack, "flash", False))
+                    and p.field.spec is not EMPTY)
             cond_hooker = None
             if p in hook_act:
                 if p.field.spec.threshold_charge is not None:
@@ -3747,12 +3937,14 @@ class Game:
           互挡的发生在底层"）—— 玩家只选"切谁"，谁和谁同序列、要不要互挡，
           由引擎在 _cut_resolve_phase 里按序列自动配对。
         ★ 未释放的刀叶不参与（属性归零 = 它不切）。
+        ★【v0.83.5】但"原主没释放、被[勾取]收走"的那一株【切】—— 支配者替它
+          释放，只是这一份题要问支配者（下文的 cond 方案）。原来 cutters 只认
+          released → 收来的刀叶连"切谁"都不问，整条白收（用户 2026-12-12）。
         ★【v0.44】"切谁"允许答【不切】（None）—— 释放刀类不代表一定要选目标，
           可能只是想要它的防御值（用户 2026-10-12）。
         """
-        cutters = [p for p in self.players
-                   if p.alive and p in self.released
-                   and is_knife_class(p.field.spec)]
+        cutters = [p for p in self._acting_players()
+                   if is_knife_class(p.field.spec)]
         if not cutters:
             return
         hook_act = self._hook_act_map()
@@ -3762,16 +3954,17 @@ class Game:
             if not cands:
                 self.say("%s 的【%s】没有可切的目标" % (p.tag, spec.name))
                 continue
-            plan = self._ask_cut_plan(p, cands)
-            if plan is None:
-                self.say("%s 的【%s】声明：本回合不切任何人（保留防御）"
-                         % (p.tag, spec.name))
-            else:
-                self.cut_plans[p] = plan
-                self.say("%s 的【%s】声明：消除 %s %s"
-                         % (p.tag, spec.name,
-                            "、".join(t.tag for t in plan["targets"]),
-                            self._cut_plan_text(plan)))
+            if p in self.released:
+                plan = self._ask_cut_plan(p, cands)
+                if plan is None:
+                    self.say("%s 的【%s】声明：本回合不切任何人（保留防御）"
+                             % (p.tag, spec.name))
+                else:
+                    self.cut_plans[p] = plan
+                    self.say("%s 的【%s】声明：消除 %s %s"
+                             % (p.tag, spec.name,
+                                "、".join(t.tag for t in plan["targets"]),
+                                self._cut_plan_text(plan)))
             # ★★【v0.72】勾取者的条件方案（"如果勾取成功，让它切谁"）——
             #   用户 2026-10-26："牛角菱会继承它勾取植物的【所有】轮询"。
             #   刀叶这四问原来只问原主，勾取者根本没被问过。
@@ -4081,8 +4274,10 @@ class Game:
             if not caster.alive:
                 continue
             for f in fields:
-                if f.player is caster or f.cut_gone or f.inert:
+                if f.player is caster or f.cut_gone:
                     continue
+                # ★【v0.83.5】不再因 inert（= 原主不释放）跳过：充能由支配者决定
+                #   （《结算顺序》4.4-6），否则收来的株既打不出暴、也白拿这道题。
                 if not f.spec.charge:
                     continue
                 items.append((f, caster,
@@ -4182,6 +4377,14 @@ class Game:
         if "target" in cond:
             kind, v = cond["target"]
             self._apply_hook_targets([(owner, hooker, kind, v)])
+        if "splash" in cond:
+            for _k, _picked in (cond["splash"] or {}).items():
+                if _picked:
+                    self.splash_plans[(owner.idx, _k)] = list(_picked)
+                    self.say("  ◇ 勾取兑现 → 溅射改按 %s 的选择：向 %s"
+                             % (hooker.tag, "、".join(s.tag for s in _picked)))
+                else:
+                    self.splash_plans.pop((owner.idx, _k), None)
         if "flash" in cond:
             # 【v0.72】条件充能把它推到了第二段 → 闪电链按勾取者选的那一侧
             k, side = cond["flash"]
@@ -4229,7 +4432,23 @@ class Game:
         f = owner.field
         pre = getattr(f, "pre_charge", None)
         if pre is None:
-            return
+            # ★【v0.83.5】原主【没释放】→ 充能那一批根本没问它，也就没有
+            #   pre_charge 快照。可"充能由支配者决定"（《结算顺序》4.4-6），
+            #   于是支配者答的那几颗原来被这里静默吞掉（用户 2026-12-11 判为 bug）。
+            #   补一份快照：基线 = 它自己的 spec 数值（= 支配者替它释放），
+            #   charge_spent 记 0（没扣过、无需退）。
+            #   ★ 仍是"已释放"却没有快照 = 不该发生，保持原来的早退。
+            if owner in self.released:   # 【R】已释放=批次里问过、必有快照；走到这里才是异常
+                return
+            pre = (f.spec.defense.fang, f.spec.attack.bao,
+                   bool(getattr(f.spec.attack, "flash", False)))
+            f.pre_charge = pre
+            f.charge_spent = 0
+            f.pre_charge_seeds = owner.seeds
+            f.fang, f.bao, f.flash_chain = pre
+            self.say("  ◇ %s 的【%s】本回合没释放、没有充能快照 → 按它自己的"
+                     "数值（暴%d·防%d）当基线，由%s重做充能"
+                     % (owner.tag, f.spec.name, f.bao, f.fang, why))
         owner.seeds += int(getattr(f, "charge_spent", 0) or 0)
         f.fang, f.bao, f.flash_chain = pre
         self._do_charge(owner, spent)
@@ -4376,8 +4595,12 @@ class Game:
                 if owner.idx in plan["done"]:
                     continue
                 # 已经被消除/毁灭/打死了 → 这一株不用再勾，也不该让整条卡住
+                # ★【v0.83.5】不再把 inert 当成"已经没了"：
+                #   原主【不释放】也会 inert（stand_down），可它人还在、牌还在，
+                #   被勾取照样该"收为己用"（用户 2026-12-11 的聚电口径同理）。
+                #   成[空] 的三种来路（cut_gone / absorbed）才算没了。
                 if not owner.alive or owner.field is not f \
-                        or f.cut_gone or f.inert:
+                        or f.cut_gone or getattr(f, "absorbed", False):
                     plan["done"].add(owner.idx)
                     continue
                 # ★【v0.72】按【最早做事的那一步】兑现，不再按"主步骤"——
@@ -4386,7 +4609,64 @@ class Game:
                     continue
                 plan["done"].add(owner.idx)
                 if i < plan["act"]:
+                    # ★【v0.83.5】原主【没释放】也照样让勾取兑现 —— 用户 2026-12-11：
+                    #   "原主释放不释放不应该影响聚电蓝莓…否则选择不释放的意义
+                    #    是什么呢？"（勾取同一条：勾取者付了、被勾者不释放 →
+                    #    两边既没成[空]也没出手，勾取整条白给）。
+                    #   收为己用 = 支配者替它释放：数值按 spec 补回，记进 released
+                    #   （_appliers / 普通攻击都只认这个名单）。
+                    if owner not in self.released:   # 【R】这里读 released 是"造代理快照"的判断
+                        # ★【v0.83.5】代价跟效果走：被替着释放 → [自扣血] 也要付。
+                        #   原来只有原主自己声明释放时才扣（_declare_release），
+                        #   于是"原主不释放、被勾走"的过载喇叭花削完防一分血不付
+                        #   （用户 2026-12-12 实测：A 组 hp 4 / B 组 hp 5）。
+                        #   付不起（会致死）按 v0.83.5 的口径：这一株不出手、成[空]。
+                        if f.spec.self_wound_hp and not self._self_wound_ok(owner):
+                            self._hollow_out(f, hooker)
+                            f.hooked_by = hooker
+                            self.say("  ◇ %s 的【%s】被 %s 勾取，但原主付不起"
+                                     "[自扣血]（现有%s）→ 成[空]、本回合不出手"
+                                     % (owner.tag, f.spec.name, hooker.tag,
+                                        owner.hp_text()))
+                            continue
+                        # ★【v0.83.5】复原暴/防时要带上【辅助防】：
+                        #   原主在【辅助防】那一步给这一株加固过（fang_aux），
+                        #   那时它还没"替它释放"，防御是 0 —— 若这里直接写
+                        #   spec 值，那笔加固就被抹掉了（"花了水滴没加防"）。
+                        f.fang = f.spec.defense.fang + f.fang_aux
+                        f.bao = f.spec.attack.bao
+                        # ★ 造一份"充能之前"的快照：条件充能要靠它重做
+                        #   （_apply_cond_charge 读 pre_charge）。charge_spent=0
+                        #   表示这一株本回合没扣过种子，重做时无需退回。
+                        f.pre_charge = (f.fang, f.bao,
+                                        bool(getattr(f.spec.attack, "flash", False)))
+                        f.pre_charge_seeds = owner.seeds
+                        f.charge_spent = 0
+                        f.inert = False
+                        self.released.add(owner)
+                        self.say("  ◇ %s 的【%s】本回合没释放，却被 %s 勾取 → "
+                                 "按【支配者替它释放】处理（数值按它自己：暴%d·防%d）"
+                                 % (owner.tag, f.spec.name, hooker.tag,
+                                    f.bao, f.fang))
+                        # 同上：替它释放就要替它付 [自扣血]（代价跟效果走）
+                        if f.spec.self_wound_hp:
+                            self._hurt(owner, f.spec.self_wound_hp,
+                                       super_pierce=True, weak_ok=False)
+                            self._flush_damage()
+                            self.say("    · %s 的【%s】替它释放 → 自扣 %s 条命"
+                                     "（现有%s）"
+                                     % (owner.tag, f.spec.name,
+                                        self.hp_str(f.spec.self_wound_hp),
+                                        owner.hp_text()))
                     f.hooked_by = hooker
+                    # ★★【v0.83.5】抵命（原主自己答的那一问）在这里补退：
+                    #   退血原本只在②【治疗】做，而这一株是"没释放、被勾走"，
+                    #   它第一次做事通常是普通攻击（_first_action_stage），
+                    #   兑现比治疗晚 → 治疗时它还不在 _acting_set() 里，
+                    #   答案记在 water_hp_plans 却没人读（A/B 实测完全相同）。
+                    #   pop 一下顺手防重复：已释放又同时被勾的株，治疗段已退过。
+                    if self.water_hp_plans.pop(owner, None):
+                        self._water_hp_refund(owner)
                     # ★【v0.71】到这里勾取才【真的兑现】—— 此刻才能把勾取者的
                     #   "如果勾取成功"方案盖上去（之前盖 = 代答，是错的）。
                     self._apply_cond(owner, hooker)
@@ -4407,6 +4687,37 @@ class Game:
                              "（勾到 %d 株、本回合只放 %d 株出手）"
                              % (owner.tag, f.spec.name, hooker.tag,
                                 len(plan["fields"]), plan["act"]))
+
+    def _acting_set(self):
+        """【v0.83.5】`_acting_players()` 的集合版（判"它在不在里面"用这个）。"""
+        return set(self._acting_players())
+
+    def _acting_players(self):
+        """【v0.83.5】本回合【真的会结算】的人 —— 唯一判据，别再手写 `in self.released`。
+
+        = 已释放 ∧ 活着 ∧ 场上有牌
+          ∪ 被[勾取]收走、且支配者放它出手的那几株（`_hook_act_map`）。
+
+        ★★ 为什么要有这个函数：`in self.released` 原来在 engine.py 里散成 29 处，
+          每处各写一遍"该不该轮到我"。v0.83.4 的 G4/G5/G7 三个 bug 全是
+          "某个新入口漏算了被收走的株"。判据只有一个，新入口就不会再漏。
+        ★ `_hook_pass` 也会把代理株临时 `released.add` —— 但那依赖"先跑到
+          hook_pass"的时序；这里显式算，和时序无关。
+        ★★ 被[聚电]收走的【不算】：它成[空]、released 已被摘，只剩"收来的一击"
+          （走 `absorbed_attacks`），不跑任何结算步。
+        ★ 顺序 = 座位序。要结算顺序的地方自己再套 `_attack_order`。
+        """
+        out = [p for p in self.players
+               if p in self.released and p.alive and p.field is not None]
+        for ow in self._hook_act_map():
+            if ow in out or not ow.alive:
+                continue
+            f = ow.field
+            if f is None or getattr(f, "cut_gone", False) \
+                    or getattr(f, "absorbed", False):
+                continue
+            out.append(ow)
+        return out
 
     def _hook_proxies(self):
         """【v0.58】{被勾者的持有者: 勾取者} —— 【所有】被勾的植物。
@@ -4469,7 +4780,11 @@ class Game:
         for owner, hooker in self._hook_act_map().items():
             # 【v0.77.1】only = 这一批真的出了题的人。批 5 与批 9 各问各的一半，
             #   不传就全问（老调用方式仍然可用）。
-            if only is not None and owner not in only:
+            # ★【v0.83.5】原主没释放（不在 only）也要问勾取者"打谁" —— 否则
+            #   勾来的这一株没有目标，等于哑炮（同聚电那条修法）。只把[点名]株
+            #   留给批 9，别在这里顺手问掉。
+            if only is not None and owner not in only \
+                    and getattr(owner.field.spec, "named_hit", ()):
                 continue
             atk = owner.field.spec.attack
             if atk.attr == ATTR_NONE:
@@ -4696,7 +5011,15 @@ class Game:
             for f in fields:
                 if f.player is caster or f.cut_gone or f.spec is EMPTY:
                     continue
-                if only is not None and f.player not in only:
+                # ★【v0.83.5】原主【没释放】也必须问 —— 用户 2026-12-11：
+                #   "原主释放不释放不应该影响聚电蓝莓，它不应该收哑炮，
+                #    否则聚电者选择不释放的意义是什么呢？"
+                #   结算顺序 4.4-6/14a：「被收走者成[空]，其释放、充能、目标
+                #   由支配者决定」—— 没有"原主先释放"这个前提。以前按
+                #   only（本批真出题的人）过滤 → 未释放的原主被收走就哑炮。
+                #   ★ 唯保留的例外：[点名]株的目标题在批 9，别在这里顺手问掉。
+                if only is not None and f.player not in only \
+                        and getattr(f.spec, "named_hit", ()):
                     continue
                 if f.spec.attack.attr == ATTR_NONE:
                     continue
@@ -4714,7 +5037,9 @@ class Game:
             for f in cond["absorb"]:
                 if f.spec is EMPTY or f.cut_gone or f.player is hooker:
                     continue
-                if only is not None and f.player not in only:
+                # ★【v0.83.5】同 ①：原主没释放不影响"收来打谁"这一问。
+                if only is not None and f.player not in only \
+                        and getattr(f.spec, "named_hit", ()):
                     continue
                 if f.spec.attack.attr == ATTR_NONE:
                     continue
@@ -4867,6 +5192,37 @@ class Game:
                 #   不存的话闪电草打出去是"削防0"：成空把 bao 也清零了,
                 #   而那一击本该按它自己的攻击力算（暴 7）。
                 #   只存第一次（同一株被两家抢时，别被第二次的清零覆盖）。
+                # ★【v0.83.5】原主【没释放】→ stand_down() 早把暴/防清零。
+                #   收为己用 = 支配者替它出手，数值按它自己（spec）来；否则
+                #   存下去的 bak 就是 0 → 14a 打出去"削防 0"，等于收了个哑炮。
+                #   裁判：《结算顺序》4.4-6 / 14a「被收走者成[空]，其释放、充能、
+                #   目标由支配者决定」。用户 2026-12-11："原主释放不释放不应该
+                #   影响聚电蓝莓。"
+                #   ★ 必须排在【条件充能】之前 —— 充能是加在"它自己的数值"上的。
+                _was_released = f.player in self.released   # 【R】这里读 released 是"要不要按 spec 复原"的判断
+                if not _was_released and not getattr(f, "absorbed", False):
+                    f.fang = f.spec.defense.fang
+                    f.bao = f.spec.attack.bao
+                    # ★【v0.83.5】代价跟效果走：替它出手也要付 [自扣血]
+                    #   （原来只有原主自己声明释放时才扣，收来的过载喇叭花
+                    #   削完防一分血不付）。付不起 → 这一击作废（暴/防清零）。
+                    if f.spec.self_wound_hp:
+                        if self._self_wound_ok(f.player):
+                            self._hurt(f.player, f.spec.self_wound_hp,
+                                       super_pierce=True, weak_ok=False)
+                            self._flush_damage()
+                            self.say("    · %s 的【%s】被收为己用 → 替它释放，"
+                                     "自扣 %s 条命（现有%s）"
+                                     % (f.player.tag, f.spec.name,
+                                        self.hp_str(f.spec.self_wound_hp),
+                                        f.player.hp_text()))
+                        else:
+                            f.bao = 0
+                            f.fang = 0
+                            self.say("    · %s 的【%s】被收为己用，但原主付不起"
+                                     "[自扣血]（现有%s）→ 这一击作废"
+                                     % (f.player.tag, f.spec.name,
+                                        f.player.hp_text()))
                 # ★ 【2026-11-20】支配者可能再往上一层（勾取链），先算出来：
                 #   聚电的"充几颗"要按【最终支配者】那份条件方案重做。
                 _boss = self._final_controller(owner)
@@ -5280,10 +5636,10 @@ class Game:
             摘名单已经是唯一出口（v0.33/v0.56 的教训）。
         ★ 顺序用 `_attack_order`（编号降序 → 优先级 → 随机），不是座位顺序 ——
           两株丝瓜同场时，谁先加层不该看谁坐得靠前。
+        ★【v0.83.5】取人改走 `_acting_players()`：判据只有那一处，
+          别再在这里手写 `in self.released`（G4/G5/G7 全是这么漏的）。
         """
-        return self._attack_order([p for p in self.players
-                                   if p.alive and p in self.released
-                                   and p.field is not None])
+        return self._attack_order(self._acting_players())
 
     def _apply_effects_phase(self, kind):
         """【2026-10-25】场末的"施加"步：kind = assist / unlink / defense / massdef / fire / layer。
@@ -5788,18 +6144,19 @@ class Game:
             # ★★【v0.83.3】被切后统一不退回（血不退、水滴不耗）—— 与"被切不退种子"同构。
             #   旧写法 `p in self.released is False` 是链式比较恒 False，被切的人
             #   （已移出 released）照样退血又扣水。改成与下一段加血同一判据。
-            if not p.alive or p not in self.released or p.field is None:
+            # 【v0.83.5】判据统一成 `_acting_set()`：被[勾取]收走、替支配者结算的
+            #   那一株也照样退血（它的半条命代价是原主付的，收益归支配者）。
+            if p not in self._acting_set() or p.field is None:
                 continue
-            cost = p.field.spec.cost_hp
-            if cost <= 0 or p.water <= 0:
-                continue
-            p.water -= 1
-            p.hp += cost
-            self.say("%s 用 1 个水滴抵掉【%s】的半条命代价 → 生命退回 %s，"
-                     "剩余水滴%d"
-                     % (p.tag, p.field.spec.name, p.hp_text(), p.water))
+            # 真扣水、真退血都走同一个入口（_water_hp_refund）——
+            # 勾取兑现那一路（_hook_pass）也用它，口径不会分叉。
+            # ★ 退成功就 pop：一来这是"这一问已经结清"的记号，
+            #   二来防"已释放又被勾"的株被退两次。
+            if self._water_hp_refund(p):
+                self.water_hp_plans.pop(p, None)
         for p in self.players:
-            if not p.alive or p not in self.released:
+            # 【v0.83.5】判据统一成 `_acting_set()`（含被[勾取]收走的代理株）。
+            if p not in self._acting_set():
                 continue
             # 【v0.51 / 2026-10-25 拆步】161 的二选一在【复活】那一步问过：
             #   选了"复活"→ 这里跳过（否则就是"既复活又加血"）；
@@ -6814,10 +7171,20 @@ class Game:
         return left if left.idx <= right.idx else right
 
     def _plan_targets(self, p):
-        """这个人本回合的打击对象列表（全体攻击展开成所有人）"""
-        if self.plans[p] == "ALL":
+        """这个人本回合的打击对象列表（全体攻击展开成所有人）
+
+        ★★【v0.83.5】没登记 ≠ 出错：被[聚电]收走的那一株，原主人这回合可能
+          压根没释放（不进 plans），但支配者仍要问"收来打谁"（absorb_target_plans）。
+          以前直接 `self.plans[p]` → KeyError，整局炸断（用户 2026-12-11 实测：
+          聚电蓝莓收走一株【不释放】的过载喇叭花，对局中止）。
+          空列表才是正确语义：它自己"原本要打谁"不存在，只有支配者那一份。
+        """
+        tg = self.plans.get(p)
+        if tg is None:
+            return []
+        if tg == "ALL":
             return self.others_alive(p)
-        return self.plans[p]
+        return tg
 
     def attack_cands(self, owner, viewer=None):
         """【v0.77.1】这一株【能打谁】—— 所有"选目标"题的【唯一】候选来源。
@@ -7127,26 +7494,42 @@ class Game:
                      p, by, "你要让它充几颗？（扣的是它的种子）", cond=cond)},
             validate=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0)
 
-    def _q_water_hp(self, p):
-        """【v0.10】出喷菇的人：要不要用 1 个水滴抵掉半条命代价（出牌时先扣，这里退还）"""
+    def _q_water_hp(self, p, by=None, cond=False):
+        """【v0.10】出喷菇的人：要不要用 1 个水滴抵掉半条命代价（出牌时先扣，这里退还）
+
+        ★【v0.83.5·口径更正】这一问【永远问原主自己】，不代答 ——
+          用户 2026-12-12："支配者是不用代原主答抵命题的，抵命题是原主自己答。"
+          （by / cond 只是 Question 的通用外壳，这里恒为 None/False；
+            被勾走那一株的答案照样记在 water_hp_plans，兑现时再退。）
+        """
         return Question(
-            "water_hp", p, self,
+            "water_hp", by or p, self,
             plant=p.field.spec.name, cost_hp=p.field.spec.cost_hp,
-            own={"water": p.water, "hp": p.hp_text()},
+            own={"water": p.water, "hp": p.hp_text(),
+                 "from": p.tag, "proxy": self._proxy_label(
+                     p, by, "这一株的半条命代价，要不要用 1 个水滴抵掉？",
+                     cond=cond)},
             validate=lambda v: isinstance(v, bool))
 
-    def _q_water_def(self, p, budget=None):
+    def _q_water_def(self, p, budget=None, by=None, cond=False):
         """【v0.10】花 x 个水滴 → 本回合防御 +x（1:1，你定的比例）
 
         ★ budget = 本次能花的【上限】。默认 = 手上现有的水；但水滴草还在场上时
           要把"本回合即将产出的那 +1"算进去 —— 产水滴与花水滴在【辅助防】同一步，
           先产出后花费，所以那 1 滴当回合真的花得掉。
+        ★【v0.83.5·口径更正】这一问也【永远问原主自己】—— 用户 2026-12-12：
+          "勾走水滴草后，支配者自己也会加水滴；支配者的加固题答的是自己的
+          加固题。"加出来的防护的是原主的家，所以由原主决定花几滴；
+          支配者那笔水（收走的水滴草产出的）花在【他自己】那株上。
+          （by / cond 只是 Question 的通用外壳，这里恒为 None/False。）
         """
         if budget is None:
             budget = p.water
         return Question(
-            "water_def", p, self,
-            own={"water": budget, "fang": p.field.fang},
+            "water_def", by or p, self,
+            own={"water": budget, "fang": p.field.fang,
+                 "from": p.tag, "proxy": self._proxy_label(
+                     p, by, "花几个水滴给这一株加固？", cond=cond)},
             validate=lambda v: isinstance(v, int) and not isinstance(v, bool)
             and 0 <= v <= budget)
 
@@ -7315,16 +7698,22 @@ class Game:
             refs={"cands": cands},
             validate=ok)
 
-    def _q_splash(self, p, target, sides):
+    def _q_splash(self, p, target, sides, by=None, cond=False):
         """【v0.27】溅射声明：要不要向【两侧】各溅一次（两边各勾一次，可以都不勾）。
 
         答案是【玩家编号列表】，空表 = 都不溅。
         target 只用于显示（"对谁溅射"）—— 两侧是按【目标】算出来的，不是按攻方。
+        ★【v0.83.5】by / cond —— 被[勾取]且原主没释放的那一株，这一问由支配者答，
+          且只在勾取兑现时才生效（与"打谁 / 链弹哪一侧"同一套）。
         """
         idxs = {s.idx for s in sides}
         return Question(
-            "splash", p, self,
+            "splash", by or p, self,
             plant=p.field.spec.name,
+            own={"from": p.tag, "plant": p.field.spec.name,
+                 "proxy": self._proxy_label(
+                     p, by, "这一发命中后，要往两边溅射吗？（两边各勾一次，可都不勾）",
+                     cond=cond)},
             target={"idx": target.idx, "name": target.name, "name_tag": target.tag},
             sides=[{"idx": s.idx, "name": s.name, "name_tag": s.tag, "hp": s.hp_text(),
                     "plant": s.field.spec.name, "fang": s.field.fang}

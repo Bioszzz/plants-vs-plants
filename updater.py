@@ -39,6 +39,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -63,6 +65,8 @@ REQUIRED = ("engine.py", "plants_data.py", "main.py", "webui.py",
 # 因为 install() 的 base 在测试里会被换成临时目录（沙箱），不能写死 paths 的绝对路径。
 BACKUP_DIR = os.path.join(".cache", "_backup")
 UPDATE_TMP = os.path.join(".cache", "_update_tmp")
+# 【v0.83.5】同一个进程里两个更新入口（网页 / 壳）串行化，见 install 的注释。
+_INSTALL_LOCK = threading.RLock()
 UA = "plant-vs-plant-updater"
 
 
@@ -442,17 +446,27 @@ def install(binary, base=None, expect_ver="", old_ver=""):
     顺序（每一步都可以失败退出，且退出时磁盘仍是"全部旧"或"全部新"）：
         ① inspect_zip 校验结构 → ② 解压到临时目录 + import 试跑
         → ③ 备份将被覆盖的旧文件 → ④ 先全部写到 <目标>.pvpnew
-        → ⑤ 统一 rename 替换
+        → ⑤ 统一 rename 替换（失败则按备份回滚已替换的那几个）
     ★ 第 ④/⑤ 步分开，是 0.2.5 改的：合在一起（写完一个立刻覆盖）
       一旦第 N 个文件失败，磁盘就是「前 N-1 个新、后面全旧」——
       既不是"全旧"也不是"全新"，正是这轮真机 PermissionError 暴露的。
       tmp 名上什么都没有，写它不碰目标文件的权限位（目标只读也写得进去）。
+    ★★【v0.83.5】0.2.5 只保证了"失败时删掉还没换的 .pvpnew"，**已经换上去的
+      前 N 个不回滚** —— 第 36 个失败时 VERSION 已变新、代码还是旧的。
+      现在按 ③ 的备份把已替换的逐个改回去，原本不存在的文件删掉。
+    ★★【v0.83.5】tmp 目录不再固定：每次 install 一个独立目录（`mkstemp` 的家），
+      并加进程内互斥锁。网页"检查更新"与壳的"更新游戏内容"同时点的时候，
+      以前共用 `_update_tmp`、互相 rmtree → 一个必然 PermissionError/装半包。
     """
+    with _INSTALL_LOCK:
+        return _install_locked(binary, base, expect_ver, old_ver)
+
+
+def _install_locked(binary, base, expect_ver, old_ver):
     base = base or BASE_DIR
-    tmp_root = os.path.join(base, UPDATE_TMP)
-    if os.path.isdir(tmp_root):
-        shutil.rmtree(tmp_root, ignore_errors=True)
-    os.makedirs(tmp_root, exist_ok=True)
+    tmp_parent = os.path.join(base, UPDATE_TMP)
+    os.makedirs(tmp_parent, exist_ok=True)
+    tmp_root = tempfile.mkdtemp(prefix="run-", dir=tmp_parent)
 
     zip_path = os.path.join(tmp_root, "download.zip")
     with open(zip_path, "wb") as f:
@@ -469,6 +483,7 @@ def install(binary, base=None, expect_ver="", old_ver=""):
 
         # ④ 先全部落到 <目标>.pvpnew —— 正式目录此刻一个字节都没动
         staged = []
+        replaced = []
         try:
             for _name, rel in rels:
                 src = os.path.join(stage, top, *rel.split("/"))
@@ -486,17 +501,46 @@ def install(binary, base=None, expect_ver="", old_ver=""):
             # ⑤ 统一替换
             for tmp, dst in staged:
                 _put(tmp, dst)
+                replaced.append(dst)
         except BaseException:
             for tmp, _dst in staged:
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
+            _rollback(base, backup, replaced)
             raise
         return {"backup": backup, "backup_files": n_backup,
                 "files": len(staged), "top": top}
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
+        # 父目录空了就收掉（留着也不影响，但"更新完什么都不剩"更好排查）
+        try:
+            os.rmdir(tmp_parent)
+        except OSError:
+            pass
+
+
+def _rollback(base, backup, replaced):
+    """把已经换上去的文件按备份改回去；备份里没有的（原本不存在）删掉。
+
+    ★ 只回滚 `replaced` 里记录成功的那些 —— 第 N 个 rename 失败时，
+      第 N 个目标本身没被动过（rename 是原子的），不用管它。
+    ★ 回滚自己也可能失败（目录权限），失败就保持原样 —— 此时磁盘确实可能是
+      "半新半旧"，但至少不假装干净：调用方拿到的是原始异常。
+    """
+    for dst in reversed(replaced):
+        rel = os.path.relpath(dst, base).replace("\\", "/")
+        src = os.path.join(backup, *rel.split("/"))
+        try:
+            if os.path.isfile(src):
+                tmp = dst + ".pvpold"
+                shutil.copyfile(src, tmp)
+                _put(tmp, dst)
+            else:
+                os.remove(dst)
+        except OSError:
+            pass
 
 
 # ======================================================================

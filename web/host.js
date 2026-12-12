@@ -357,8 +357,16 @@ $('btn-stop').onclick = () => {
   });
 };
 
+/* 【v0.83.5】控制台对非本机来源要求口令：地址里带 ?k=… 时把它捎在写请求上。
+   本机打开没有 k，行为与以前完全一样。 */
+function withKey(url) {
+  const m = location.search.match(/[?&]k=([^&]+)/);
+  if (!m) return url;
+  return url + (url.indexOf('?') < 0 ? '?' : '&') + 'k=' + m[1];
+}
+
 function post(url, body) {
-  return fetch(url, {
+  return fetch(withKey(url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)

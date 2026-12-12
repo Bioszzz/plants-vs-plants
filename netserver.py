@@ -23,15 +23,18 @@ v0.5 ：决策采集从"逐个轮询"改成"同时下发、收满为止"。
 v0.22：房主控制台（自带一个 HTTP 服务，默认 8090）+ 开局种子数（全场统一发牌）。
 """
 
+import hmac
 import json
 import os
 import queue
 import random
+import secrets
 import socket
 import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -99,6 +102,8 @@ class RemoteController(Controller):
         self._q = None       # 当前待答的问题
         self._dead = False
         self._err = None
+        # 【v0.83.5】同一 socket 上的并发写串行化（见 _send 的注释）
+        self._send_lock = threading.Lock()
         # 【v0.76】玩家选项 —— 连接后随时可改，服务端即时生效：
         #   friendly  = 服务器友好：**不发中文战报**，改由客户端本地跑引擎自算。
         #               （引擎是确定性的，同一串答案重跑得到逐字相同的战报。）
@@ -179,7 +184,12 @@ class RemoteController(Controller):
         if self._dead:
             raise ConnectionError(self._err or ("player%d 已掉线" % self.idx))
         try:
-            netproto.send_msg(self.sock, obj)
+            # 【v0.83.5】发送加锁：rep_head（连接读线程补发）与 rep_rows / notify
+            #   （游戏线程）会同时往同一个 socket 写。netproto.send_msg 内部是
+            #   "先发长度再发体"的两段写，两个线程交错就会把帧拼坏，
+            #   客户端读到半条 JSON 直接断线 —— 这类崩法看着像网络问题，其实不是。
+            with self._send_lock:
+                netproto.send_msg(self.sock, obj)
         except OSError:
             self._mark_dead("player%d 掉线" % self.idx)
             raise ConnectionError(self._err)
@@ -1282,7 +1292,59 @@ MIME = {".html": "text/html; charset=utf-8",
 
 # 【v0.78】控制台页「关闭房间」按钮用：置位后 main 的等待循环退出。
 #   ★ 不能用 os._exit —— 安卓 POC 里整个进程还挂着别的服务实例。
+# ★★【v0.83.5】这个全局停止位曾经是"一个房主点退出，同进程所有房主一起关"的
+#   根源：`_exit_self` 置它，所有实例的 `while not _STOP.wait(0.5)` 同时醒。
+#   现在每个实例有自己的停止位（见 `_STOP_EVENTS` / main 里的 stop_ev），
+#   `_STOP` 只留作"整个进程都停"的兼容入口（request_stop(None)）。
 _STOP = threading.Event()
+# 控制台真实端口 -> 该实例的停止位
+_STOP_EVENTS = {}
+# ★★ 端口 -> 请求时间：给"实例还没起来就点了停止"兜底。
+#   安卓 POC 里 start 之后立刻点「停止」是常态，而那时 netserver 的 main
+#   还没走到登记那一步 → request_stop 说"找不到" → 实例起完就永远没人叫停
+#   （实测：立刻 stop 之后线程一直卡在 stop_ev.wait，8 秒也不退）。
+#   现在先记一笔"待停"，等该端口登记时立刻兑现。超过 TTL 作废 ——
+#   免得"上一个实例的停止请求"误杀之后复用同一端口的新实例。
+_STOP_PENDING = {}
+_STOP_PENDING_TTL = 10.0
+
+
+def request_stop(port=None):
+    """【v0.83.5】从外部叫停某个实例 —— 安卓 POC 的「停止」按钮走这里。
+
+    ★ 为什么需要它：`httpd.shutdown()` 只停 HTTP 服务，控制台模式的 main
+      还在自己的等待位上常驻（就是这个函数要叫醒的东西）。只 shutdown 的话
+      线程 3 秒后仍在，POC 会把状态假装成 stopped，再「重开」就返回 4。
+    port = 那一实例控制台的真实端口；None = 全都停（老行为）。
+    返回是否找到并叫醒（找不到返回 False，调用方据此如实报错，别假装停成功）。
+    """
+    if port is None:
+        _STOP.set()
+        for ev in list(_STOP_EVENTS.values()):
+            ev.set()
+        return True
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        return False
+    ev = _STOP_EVENTS.get(p)
+    if ev is None:
+        # 实例正在启动、还没登记停止位：记一笔"待停"，登记那一刻兑现
+        _STOP_PENDING[p] = time.time()
+        return True
+    ev.set()
+    return True
+
+
+def _register_stop(port, ev):
+    """登记某端口的停止位；若之前有人对同一端口点过「停止」，立刻兑现。"""
+    if not port:
+        return
+    port = int(port)
+    _STOP_EVENTS[port] = ev
+    want = _STOP_PENDING.pop(port, None)
+    if want is not None and (time.time() - want) <= _STOP_PENDING_TTL:
+        ev.set()
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
@@ -1290,6 +1352,34 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     bus = None
     room = None
+    # 【v0.83.5】控制台绑的是 0.0.0.0（房主可能从另一台机器/手机看战报）。
+    #   ★ 之前【所有】接口都没有任何凭据：局域网里谁都能 POST /__exit 把房间关掉、
+    #     改设置、点开局（实测 http://172.20.188.35:8090/__exit 返回 ok）。
+    #   现在：本机回环（App 里的 WebView、自己电脑上的浏览器）照旧免口令；
+    #   非回环来源的【写操作】必须带口令 —— 口令每个实例随机生成，
+    #   启动信息里会连同带口令的局域网地址一起打印出来。
+    auth_token = None
+
+    def _peer_is_local(self):
+        try:
+            host = (self.client_address or ("", 0))[0]
+        except Exception:                        # noqa: BLE001
+            return False
+        return host in ("127.0.0.1", "::1", "localhost", "0.0.0.0")
+
+    def _given_token(self):
+        q = self.path.split("?", 1)
+        if len(q) == 2:
+            for kv in q[1].split("&"):
+                if kv.startswith("k="):
+                    return urllib.parse.unquote(kv[2:])
+        return self.headers.get("X-PVP-Token") or ""
+
+    def _authorized(self):
+        want = self.auth_token
+        if not want or self._peer_is_local():
+            return True
+        return hmac.compare_digest(self._given_token(), want)
 
     def log_message(self, fmt, *args):
         pass              # 默认日志太吵，关掉
@@ -1343,6 +1433,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?")[0]
+        # 【v0.83.5】写操作要先过口令（本机回环免口令，见 _authorized 的注释）。
+        #   ★ 为什么要挡：这个控制台绑 0.0.0.0，以前局域网里谁都能关房间/改设置。
+        if not self._authorized():
+            return self._json({"ok": False,
+                               "err": "这个控制台只接受带口令的请求（口令在服务端启动信息里）"},
+                              code=403)
         # 【v0.78】关闭房间：页面按钮打到这里。★ 要把主循环一起叫醒 ——
         #   只 shutdown 控制台的话，main 还在 while 里等，线程永不退出。
         if path == "/__exit":
@@ -1436,12 +1532,16 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return {}
 
     def _exit_self(self):
-        """关房间：置停止位 + 延时 shutdown 控制台。
+        """关【这一个】房间：置本实例的停止位 + 延时 shutdown 控制台。
 
         ★ 房间本身（玩家连接、游戏线程）由 main 的 finally 里 room.stop() 收尾，
           在这里再调一次会把还没发出去的终局广播掐断。
+        ★★【v0.83.5】只置【本实例】的停止位（`self.stop_event`，由 start_console
+          给每个控制台单独生成）。以前置模块级 `_STOP`，多开两个房主时
+          点 #1 的「退出」会把 #2 一起关掉（真机多实例下必现）。
         """
-        _STOP.set()
+        ev = getattr(self, "stop_event", None) or _STOP
+        ev.set()
         server = self.server
 
         def _later():
@@ -1455,9 +1555,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_later, daemon=True).start()
         return self._json({"ok": True})
 
-    def _json(self, obj):
+    def _json(self, obj, code=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -1502,23 +1602,41 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.bus.unsubscribe(q)
 
 
-def start_console(preferred_port, bus, room, tries=12):
+def start_console(preferred_port, bus, room, tries=12, stop_event=None):
     """起控制台的 HTTP 服务（后台守护线程）。端口被占就顺着往后找。
 
     为什么绑 0.0.0.0 而不是 127.0.0.1：这是【服务端】的控制台，房主可能
     在另一台机器/手机上看着方便 —— 和游戏端口本身对局域网开放是一个道理。
     控制台不能做什么危险的事，只有「开局」和「停止」两个动作。
+
+    ★★【v0.83.5】每个控制台用它**自己的** Handler 子类（bus / room /
+      stop_event 都挂在这个子类上）。原来把 bus/room 写在 `ConsoleHandler`
+      的类属性上，同进程开第二个房主就覆盖第一个：#2 改人数，#1 的页面
+      跟着变；在 #1 点开局，作用在 #2 的房间（真机多实例必现）。
     """
-    ConsoleHandler.bus = bus
-    ConsoleHandler.room = room
+    cls = type("ConsoleHandler_%d" % id(room), (ConsoleHandler,), {
+        "bus": bus,
+        "room": room,
+        "stop_event": stop_event or _STOP,
+        # 【v0.83.5】每个实例一个随机口令：非回环来源的写操作要带它（见 _authorized）
+        "auth_token": secrets.token_urlsafe(12),
+    })
     for p in range(preferred_port, preferred_port + tries):
         try:
-            httpd = ThreadingHTTPServer(("", p), ConsoleHandler)
+            httpd = ThreadingHTTPServer(("", p), cls)
         except OSError:
             continue
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         return httpd, p
     return None, None
+
+
+def _console_token(console):
+    """取某个控制台实例各自的口令（只用于把带口令的地址打印给房主）。"""
+    try:
+        return getattr(console.RequestHandlerClass, "auth_token", "") or ""
+    except Exception:                            # noqa: BLE001
+        return ""
 
 
 # ======================================================================
@@ -1650,13 +1768,29 @@ def main(argv=None):
     room.record_default = bool(opt["record"])
 
     console, console_port = None, None
+    # 【v0.83.5】本实例的停止位：每次 main 都新建一个，天然是"停干净"的状态
+    #   （以前用模块级 _STOP + 手动 clear，复用时容易沿用上一次的位）。
+    stop_ev = threading.Event()
+    stop_keys = set()
     if opt["console"]:
-        console, console_port = start_console(opt["console_port"], bus, room)
+        # ★ 先用【请求的】端口登记一次：安卓 POC 里 start 之后马上点「停止」是常态，
+        #   而真实端口要等 start_console 返回后才知道。不先登记的话，
+        #   request_stop(请求端口) 会说"找不到" → 线程没人叫醒，这个实例就停不掉了
+        #   （check_poc 的 check-host 实测：19602 刚起就停 → 8 秒没退出）。
+        _register_stop(opt["console_port"], stop_ev)
+        stop_keys.add(opt["console_port"])
+        console, console_port = start_console(opt["console_port"], bus, room,
+                                              stop_event=stop_ev)
         if console_port:
             paths.write_port("host", console_port)  # 安卓壳读回真实端口
+            # ★ 登记：外部（安卓 POC 的「停止」）按控制台端口叫醒本实例
+            _register_stop(console_port, stop_ev)
+            stop_keys.add(console_port)
         if console is None:
             print("控制台端口从 %d 起连续 %d 个都被占用了 —— 用 --console-port 换一个。"
                   % (opt["console_port"], 12))
+            for k in stop_keys:          # 起不来就别留登记（否则停止按钮打空气）
+                _STOP_EVENTS.pop(k, None)
             if opt["total"] is None:
                 return 1     # 控制台模式没控制台 = 没事可做
     if console_port:
@@ -1680,7 +1814,8 @@ def main(argv=None):
         print("服务端已启动：端口 %d，等待 %d 名玩家客户端连接（另有 %d 个电脑）……"
               % (opt["port"], opt["total"] - opt["bots"], opt["bots"]))
         if console_port:
-            print("房主控制台（只观战）：http://%s:%d/" % (room.host_ip, console_port))
+            print("房主控制台（只观战）：http://%s:%d/?k=%s"
+                  % (room.host_ip, console_port, _console_token(console)))
         if room.once:
             print("（打完一局就退出；想让玩家连打，加 --keep）")
         else:
@@ -1689,6 +1824,8 @@ def main(argv=None):
         print("对局结束，服务端关闭。")
         if console is not None:
             console.shutdown()
+        for k in stop_keys:
+            _STOP_EVENTS.pop(k, None)
         return 0
 
     # ---- 控制台模式：常驻，等房主在浏览器里点「开局」----
@@ -1697,7 +1834,10 @@ def main(argv=None):
         return 1
     print("《植物斗争》房主控制台已启动：")
     print("  本机打开   http://127.0.0.1:%d/" % console_port)
-    print("  局域网     http://%s:%d/" % (room.host_ip, console_port))
+    print("  局域网     http://%s:%d/?k=%s"
+          % (room.host_ip, console_port, _console_token(console)))
+    print("  ★ 局域网那个地址后面那串 k=… 是口令：从别的机器看战报/点开局必须带着它。")
+    print("    本机（127.0.0.1）不用带。")
     # 【v0.43】把"两个端口"讲清楚：控制台端口 = 你自己看战报的页面；
     #   游戏端口 = 玩家客户端连的那个（页面里能改，默认紧挨着控制台）。
     print("  · 这是【控制台端口 %d】—— 你自己看战报用的页面。" % console_port)
@@ -1706,9 +1846,9 @@ def main(argv=None):
           % room.host_ip)
     print("  · 在控制台里配好 人数 / 电脑数 / 开局种子 / 游戏端口，点「确定」保存、再点「开局」。")
     print("  · Ctrl+C 退出。")
-    _STOP.clear()     # ★ 安卓 POC 会复活同一个实例（stop 后再 start），停止位必须清掉
     try:
-        while not _STOP.wait(0.5):
+        # 【v0.83.5】只等【本实例】的停止位 —— 别的房主点「退出」不再连坐。
+        while not stop_ev.wait(0.5):
             pass
     except KeyboardInterrupt:
         print("\n正在关闭……")
@@ -1719,6 +1859,8 @@ def main(argv=None):
                 console.shutdown()
             except Exception:
                 pass
+        for k in stop_keys:
+            _STOP_EVENTS.pop(k, None)
     return 0
 
 

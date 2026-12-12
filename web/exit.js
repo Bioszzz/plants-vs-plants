@@ -11,12 +11,20 @@
   var b = document.getElementById("btn-exit");
   if (!b) return;
 
+  // 【v0.83.5】房主控制台绑 0.0.0.0，非本机的写操作要带口令（k=…）。
+  //   本机打开时地址里没有 k，原样发就行，行为不变。
+  function withKey(url) {
+    var m = location.search.match(/[?&]k=([^&]+)/);
+    if (!m) return url;
+    return url + (url.indexOf("?") < 0 ? "?" : "&") + "k=" + m[1];
+  }
+
   b.addEventListener("click", function () {
     var msg = b.getAttribute("data-msg") || "退出这个服务？";
     if (!confirm(msg)) return;
     b.disabled = true;
     b.textContent = "退出中…";
-    fetch("/__exit", {
+    fetch(withKey("/__exit"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}"

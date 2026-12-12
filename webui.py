@@ -528,7 +528,24 @@ class Mirror:
         with self._lock:
             if self.data is None:
                 return          # 还没收到 head —— 丢掉，等 head 来了从头算
-            self.data["answers"].extend(add)
+            arr = self.data["answers"]
+            # 【v0.83.5】按 `i` 去重：中途补发 head 的那一刻若刚好有答案在
+            #   "_note_answers 追加完、_push_rows 还没发"之间，head 会带上这一批，
+            #   随后 rows 又发一次 —— 直接 extend 会让本地重算在第 N 题错位
+            #   （"第 N 题对不上"，整局战报作废）。规则：i 已经落在本地已有的
+            #   区间里就跳过（本地早就跑过这一条了，再插一遍只会错位），
+            #   i == len(arr) 才追加；i 落在未来（中间缺口）也跳过，等 head 重来。
+            fresh = []
+            for r in add:
+                i = r.get("i") if isinstance(r, dict) else None
+                if isinstance(i, int) and 0 <= i < len(arr):
+                    continue
+                if isinstance(i, int) and i > len(arr) + len(fresh):
+                    continue          # 中间缺了（head 还没到）→ 别拼出空洞
+                fresh.append(r)
+            if not fresh:
+                return
+            arr.extend(fresh)
         self._schedule()
 
     def finish(self):
