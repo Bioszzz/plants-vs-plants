@@ -3,14 +3,16 @@
 netclient.py —— 联机版控制台客户端（在终端里玩，没有图形界面）
 
 用法：
-    python netclient.py                    连本机 127.0.0.1:8080
-    python netclient.py 1.2.3.4            连这个地址的 8080
+    python netclient.py                    连本机 127.0.0.1:8091
+    python netclient.py 1.2.3.4            连这个地址的 8091
     python netclient.py 1.2.3.4 8091       连指定地址 + 端口
     python netclient.py 1.2.3.4 8091 阿甲   顺手报个名字（战报里显示"阿甲(2号)"）
     python netclient.py -h                 看这段说明
 
 ★ 端口最容易填错：房主控制台默认的游戏端口是 **8091**，不是 8080。
   端口以房主页面上那个「游戏端口」为准。
+  老用法 `python netserver.py 3 1`（不传端口）默认仍是 8080，这时要显式写
+  `python netclient.py 127.0.0.1 8080`。
 ★ 想要图形界面请用 `python webui.py`（浏览器里玩）—— 这个只适合在终端里打。
 """
 
@@ -27,7 +29,7 @@ def main():
         print(__doc__.strip())
         return 0
     ip = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
-    port = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 8091
     # 【v0.35】可选第 3 个参数 = 名字。连上立刻报给服务端（报到消息，
     #   不是决策）—— 服务端建房时快照，战报里就会显示"名字(编号)"。
     name = sys.argv[3] if len(sys.argv) > 3 else ""

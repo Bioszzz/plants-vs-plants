@@ -308,10 +308,23 @@ USAGE = __doc__.split("用法：", 1)[1] if "用法：" in __doc__ else ""
 REPLAY_DIR = paths.REPLAY_DIR   # 【2026-12-02】移到 .userdata/，集中定义在 paths.py
 
 
+def is_live_replay(name):
+    """是不是「进行中」的自动存档（还没打完，不该当"最新一局"挑）。
+
+    【2026-12-14】同机多开后文件名带实例标签：
+      房主  进行中_<tag>.json
+      客户端 客户端_进行中_<tag>.json
+    旧版的精确名 进行中.json / 客户端_进行中.json 仍然认，兼容老文件。
+    """
+    return (name == "进行中.json" or name.startswith("进行中_")
+            or name == "客户端_进行中.json" or name.startswith("客户端_进行中_"))
+
+
 def find_replays():
     """列出可重放的录像：[(mtime, 文件名, 完整路径)]，新的在前。
 
-    「进行中.json」也算 —— 它是自动保存的当前进度，照样能重放到断点。
+    「进行中」的自动存档也算 —— 它是当前进度，照样能重放到断点；
+    但无参"重放最新一局"会优先挑已完成的（见 main）。
     """
     out = []
     for d in (REPLAY_DIR, os.path.dirname(os.path.abspath(__file__))):
@@ -401,11 +414,11 @@ def main(argv):
             print("不认识的参数：%s（--help 看用法）" % a)
             return 2
 
-    # 不带参数 = 重放最新一局（「进行中.json」除外，它多半还没打完）
+    # 不带参数 = 重放最新一局（「进行中」的不算，它多半还没打完）
     if path is None:
         items = find_replays()
-        live = [x for x in items if x[1] == "进行中.json"]
-        done = [x for x in items if x[1] != "进行中.json"]
+        live = [x for x in items if is_live_replay(x[1])]
+        done = [x for x in items if not is_live_replay(x[1])]
         pick = done[0] if done else (live[0] if live else None)
         if pick is None:
             print(".userdata/对局录像/ 里还没有录像。先打一局，或 python replay.py --list 看看。")

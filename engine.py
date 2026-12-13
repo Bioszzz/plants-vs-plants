@@ -626,6 +626,12 @@ class Player:
         #      种子，人在死掉的那一刻种子固化"。
         #     所以它必须在 [瓜分] 把种子转走【之前】、噬魂夺种【之前】拍下来。
         self.death_snapshot = None
+        # 【2026-12-14】假复活台账 —— 死亡[瓜分]实际分给谁、各几颗。
+        #   · 只有 `_on_death_seeds` 真正把种子分出去时才写；
+        #   · 噬魂/击杀回血把 hp 从 0 抬回正数时，按这本账【原路撤回】，
+        #     保证"假复活"种子守恒（不是 `_do_revive` 的再造一份）。
+        #   · 真复活 / 假复活 / 下一次死亡都会清掉它，别让它跨命残留。
+        self.death_seed_allot = None
         # round_start_hp —— 本回合【开局】的血量（phase_prep 里刷）。
         #   只有"生命之神"那条可选规则读它（复活者拿回他死那回合开局的血量）。
         #   ★ 不能拿 p.hp 代替：结算里已经被治疗/伤害改过了。
@@ -1491,12 +1497,18 @@ class Game:
             self.say("  · %s 的 %d 颗种子没有可继承的人 → 随人消散"
                      % (dead.tag, total))
             dead.seeds = 0
+            # 没分出去 = 没有可撤回的账；假复活也不该凭空造种子。
+            dead.death_seed_allot = None
             return
         amounts = [total] if len(pools) == 1 else self.split_evenly(total, len(pools))
         allot = []                       # [(池名, Player, 颗数)]
         for (label, recips), amt in zip(pools, amounts):
             for r, n in zip(recips, self.split_evenly(amt, len(recips))):
                 allot.append((label, r, n))
+        # 【2026-12-14】把"实际分给谁、各几颗"存到死者身上。
+        #   假复活时按这本账原路撤回；这是种子守恒的唯一依据。
+        #   ★ 只存 n>0 的：0 颗的接收者没有可撤回的东西。
+        dead.death_seed_allot = [(r, n) for _lab, r, n in allot if n > 0]
         self.say("  · %s 的 %d 颗种子进入 [瓜分] → %s"
                  % (dead.tag, total,
                     "、".join("%s（%s）%d 颗" % (r.tag, lab, n)
@@ -1607,6 +1619,54 @@ class Game:
         p.death_snapshot = {"round": self.round,
                             "seeds": int(p.seeds),
                             "hp_start": int(p.round_start_hp)}
+        # 新的一条命开始：上一命留下的瓜分台账作废（真复活/假复活也会清）。
+        p.death_seed_allot = None
+
+    def _gain_hp(self, p, amount):
+        """给玩家加血 —— ★ 全项目【唯一】的"植物收益加血"入口。
+
+        hp 从 0 抬回正数 = 【假复活】：噬魂吸血、击杀回血、治疗等都能走到。
+        它和 `_do_revive` 的真复活不是一回事：
+          · 真复活按 `death_snapshot`【再造一份】种子（用户 2026-10-19 明确不守恒）；
+          · 假复活按 `death_seed_allot`【原路撤回】已经瓜分出去的种子（守恒）。
+        """
+        was_dead = p.hp <= 0
+        p.hp += amount
+        if was_dead and p.hp > 0:
+            self._fake_revive(p)
+
+    def _fake_revive(self, p):
+        """hp 从 0 被植物收益抬回正数后的收尾（不是 161 的[复活]）。
+
+        要做齐四件事：
+          ① 按死亡[瓜分]台账把种子从接收者手里原路撤回；
+          ② 清死亡快照（否则下一次死亡会拿旧快照）；
+          ③ 立刻 `_sync_ring()` 回环（不能等下一次兜底）；
+          ④ 清"死于噬魂"标记（否则下一次死亡会多出噬魂者池）。
+        ★ 接收者在同一批里可能已经把这笔种子转走/再死，撤回时用 `min` 兜底；
+          种子总数守恒，但死者可能拿不回全额。这是当前口径，不引入欠账。
+        """
+        got = 0
+        short = 0
+        for r, n in (p.death_seed_allot or []):
+            take = min(n, max(0, r.seeds))
+            if take:
+                r.seeds -= take
+                got += take
+            short += n - take
+        if got:
+            p.seeds += got
+        p.death_seed_allot = None
+        p.death_snapshot = None
+        self.death_by_devour.discard(p)
+        # 与真复活同一套占位：活人不能挂着 field=None 进后面的结算步。
+        if p.field is None:
+            p.field = FieldPlant(p, EMPTY)
+        self._sync_ring()
+        self.say("  ● %s 生命回到 %s → 假复活（不是[复活]）："
+                 "从[瓜分]接收者处取回 %d 颗种子（现有 %d 颗）"
+                 % (p.tag, p.hp_text(), got, p.seeds)
+                 + ("；%d 颗已被转走/再瓜分，未追回" % short if short else ""))
 
     def _revivable(self, reviver):
         """现在能被 reviver 复活的人（按座位顺序）。
@@ -1700,6 +1760,8 @@ class Game:
         # ★★ 种子【不守恒】（用户 2026-10-19 拍板）：[瓜分] 早已把这批种子
         #   分给队友并把死者清零，这里等于把同一批种子【再造一份】还给他。
         #   不要"从队友那里扣回来"—— 那是守恒，用户明确否掉了。
+        #   ⚠️ 这是【真复活】的口径；噬魂/击杀回血把 hp 从 0 抬回正数的是
+        #     【假复活】，走 `_fake_revive`，按 `death_seed_allot` 原路撤回。
         dead.seeds = seeds
         # 【v0.83.4】可选规则「冷冻技术」（revive_cryo，默认开＝旧版现状）：
         #   开 = 带火种/水滴/超防/弱血/免疫/倍耗/鱼腥味等【全部状态】复活；
@@ -1718,6 +1780,10 @@ class Game:
             self.say("     · 冷冻技术未启用：复活只带种子+生命，"
                      "火种/水滴/超防/弱血/免疫/倍耗/鱼腥味全清零")
         dead.death_snapshot = None
+        # 真复活走"再造一份"，死亡时那本瓜分台账必须作废：
+        #   否则以后被噬魂假复活时会把已经给出去的种子再扣一遍。
+        dead.death_seed_allot = None
+        self.death_by_devour.discard(dead)
         # 复活者本回合【没有出牌】，但人已经在场上了 —— 给一株【空】占位，
         #   免得后面任何一处 `p.field.spec` 在"活着但 field 是 None"上炸掉
         #   （结算里 ⑧ 火种爆发等是按 `for p in self.players` 扫的）。
@@ -2411,7 +2477,10 @@ class Game:
         例外一：must_release 的植物，不询问、出牌即自动释放。
         例外二：[不灭] —— 原稿"使用者自己也不能决定释放与否"。
         例外三：房间规则「战斗！爽」开着时全员不问，一律按释放。
-        例外四：场上有【猪笼草】（队友门）时，番茄既不问释放、也不能选空目标。
+        例外四：场上有【猪笼草】（队友门）时，番茄不能选空目标；
+                强制释放要等【门自己真的释放了】才成立。
+                ★ 不能按"场上有猪笼草"先斩后奏：门玩家可能选不释放，
+                  那样门不生效，番茄的选择不该被剥夺（D1）。
         """
         self._batch_start("—— 释放决定 ——")
         onfield = [p for p in self.players
@@ -2427,6 +2496,8 @@ class Game:
             return self._batch_end()
         gates_onfield = [p for p in onfield
                          if getattr(p.field.spec, "link_gate", False)]
+        # 门在场时，番茄的释放答案先收下、暂不落地：
+        # 门真的释放 → 强制番茄释放；门没释放 → 按番茄自己的答案走。
         gate_bound = ([p for p in onfield if p.field.spec.link_friend]
                       if gates_onfield else [])
         for p in onfield:
@@ -2444,25 +2515,42 @@ class Game:
                     self.say("%s 的【%s】自动释放（该植物必须释放，"
                              "不给不释放的选项）" % (p.tag, spec.name))
                 self._apply_release(p)
-            elif p in gate_bound:
-                if not self._self_wound_ok(p):
-                    self._refuse_self_wound(p, "自动")
-                    continue
-                self.released.add(p)
-                p.field.forced_release = True
-                self.say("%s 的【%s】自动释放（场上存在【猪笼草】队友门 —— "
-                         "番茄不能不释放）" % (p.tag, spec.name))
-                self._apply_release(p)
         need = [p for p in onfield
-                if not (p.field.spec.must_release or is_immortal(p.field.spec))
-                and p not in gate_bound]
+                if not (p.field.spec.must_release or is_immortal(p.field.spec))]
         if need:
             ans = self.gather([self._q_release(p) for p in need])
+            deferred = {}
             for p in need:
+                if p in gate_bound:
+                    deferred[p] = ans[p.idx]
+                    continue
                 if ans[p.idx] and not self._self_wound_ok(p):
                     # ★【v0.83.5】选了释放，但 [自扣血] 付不起 → 同小喷菇：不成立
                     self._refuse_self_wound(p, "释放")
                 elif ans[p.idx]:
+                    self.released.add(p)
+                    self._apply_release(p)
+                else:
+                    p.field.stand_down()
+                    self.say("%s 不释放【%s】→ 本回合所有属性归零、没有任何效果"
+                             "（防御0、免疫失效、不产种子；出牌时付的种子也不退）"
+                             % (p.tag, p.field.spec.name))
+            # 【D1】门是不是真的生效，看本批里它有没有释放；不是看"场上有没有"。
+            live_gates = [g for g in gates_onfield if g in self.released]
+            for p, want in deferred.items():
+                if live_gates:
+                    if not self._self_wound_ok(p):
+                        self._refuse_self_wound(p, "自动")
+                        continue
+                    self.released.add(p)
+                    p.field.forced_release = True
+                    self.say("%s 的【%s】自动释放（【猪笼草】本回合已释放 —— "
+                             "番茄不能不释放）" % (p.tag, p.field.spec.name))
+                    self._apply_release(p)
+                elif want:
+                    if not self._self_wound_ok(p):
+                        self._refuse_self_wound(p, "释放")
+                        continue
                     self.released.add(p)
                     self._apply_release(p)
                 else:
@@ -6168,7 +6256,7 @@ class Game:
             if heal > 0:
                 # ★ 加血是这株植物产出的【收益】→ 记在它现在的支配者账上。
                 who = self._holder(p)
-                who.hp += heal  # 【待确认#16：是否设生命上限，样品暂不设】
+                self._gain_hp(who, heal)  # 【待确认#16：是否设生命上限，样品暂不设】
                 if who is p:
                     self.say("%s的【%s】发动加血：+%s条命（现有%s条命）"
                              % (p.tag, p.field.spec.name, self.hp_str(heal),
@@ -6800,7 +6888,7 @@ class Game:
         #      所以这里恒为 spec 里的 devour_heal。
         #    ★ v0.40 龙舌兰是例外：它按【实际丧失的生命】回血（用户口径
         #      "一个半条命的人，食人花能加1血，龙舌兰只能半血"）。
-        recip.hp += heal
+        self._gain_hp(recip, heal)
         if a.devour_full:
             self.say("%s：暴%d > %s → 吞噬成立（有多少吞多少）！%s 丧失【全部生命】"
                      "（%s），夺走其【全部种子】%d颗（%s 剩0颗）；"
@@ -7041,7 +7129,7 @@ class Game:
                 gain = attacker.spec.attack.heal_on_kill * len(killed)
                 # ★ 击杀回血也是这一株的收益 → 归它现在的支配者
                 _who = self._holder(p)
-                _who.hp += gain
+                self._gain_hp(_who, gain)
                 self.say("%s 击杀 %s → 【%s】+%s 血（现%s）%s"
                          % (p.tag, "、".join(t.tag for t in killed),
                             attacker.spec.name, self.hp_str(gain),

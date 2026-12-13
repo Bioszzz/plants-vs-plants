@@ -49,6 +49,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -478,6 +479,11 @@ class Mirror:
         #     本地再推一遍就是重复（自动录像只勾了"存盘"，不需要推）。
         self.push_events = True
         self._timer = None
+        # 【2026-12-14】同机多开时"进行中"录像不能共用一个文件名：
+        #   固定 客户端_进行中.json 会被两个客户端互相覆盖，先结束的还会删掉
+        #   另一局正在写的那份。每个 Mirror 一个短标签，只删自己那一份。
+        self._replay_tag = secrets.token_hex(3)
+        self._running_replay = "客户端_进行中_%s.json" % self._replay_tag
 
     # ---------- 收 ----------
     def reset(self):
@@ -652,14 +658,15 @@ class Mirror:
             if not os.path.isdir(d):
                 os.makedirs(d)
             if running:
-                nm = "客户端_进行中.json"
+                nm = self._running_replay
             else:
-                nm = "客户端_%s_%d人局.json" % (
-                    time.strftime("%Y%m%d_%H%M%S"), int(data.get("players") or 0))
+                nm = "客户端_%s_%d人局_%s.json" % (
+                    time.strftime("%Y%m%d_%H%M%S"), int(data.get("players") or 0),
+                    self._replay_tag)
             with open(os.path.join(d, nm), "w", encoding="utf-8", newline="\n") as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
             if not running:
-                busy = os.path.join(d, "客户端_进行中.json")
+                busy = os.path.join(d, self._running_replay)
                 if os.path.isfile(busy):
                     os.remove(busy)
             return nm

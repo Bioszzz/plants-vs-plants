@@ -103,11 +103,28 @@ function sameRules(a, b) {
 }
 
 /* ---------- 启动 ---------- */
+let sseOpened = false;   // 是否已经成功连过一次；第二次 onopen = 断线重连
 fetch('/api/host/status').then(r => r.json()).then(applyStatus).catch(() => {});
 connectSSE();
 
+function resetLog() {
+  $('log').innerHTML = '';
+  lastHp = {};
+  $('players').innerHTML = '';
+  $('tags').innerHTML = '';
+  $('round-chip').textContent = '第 0 回合';
+}
+
 function connectSSE() {
   const es = new EventSource('/api/host/events');
+  es.onopen = () => {
+    // 【2026-12-14】断线重连后服务端会把当前历史整段回放一遍；
+    //   ★ 不清屏就会"同一段战报贴两遍"（历史 ≤ 400 行时肉眼可见）。
+    //   首次连接不清：页面本来就是空的；重连才清，再让回放填回来。
+    if (sseOpened) resetLog();
+    sseOpened = true;
+    $('setup-err').textContent = '';
+  };
   es.onmessage = (e) => {
     let ev;
     try { ev = JSON.parse(e.data); } catch (_) { return; }
@@ -121,11 +138,7 @@ function connectSSE() {
 function onEvent(ev) {
   if (ev.type === 'status') return applyStatus(ev);
   if (ev.type === 'clear') {          // 新的一局：战报从头来
-    $('log').innerHTML = '';
-    lastHp = {};
-    $('players').innerHTML = '';
-    $('tags').innerHTML = '';
-    $('round-chip').textContent = '第 0 回合';
+    resetLog();
     return;
   }
   if (ev.type === 'msg') {

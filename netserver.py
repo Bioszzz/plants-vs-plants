@@ -422,6 +422,11 @@ class Room:
         self._thread = None
         self._stop = False
         self._controllers = []
+        # 【2026-12-14】同机多开时"进行中"录像不能共用一个文件名：
+        #   以前固定叫 进行中.json，先结束的一局会把另一局正在写的覆盖/删掉。
+        #   每个 Room 一个短标签；局末只删自己那一份。
+        self._replay_tag = secrets.token_hex(3)
+        self._running_replay = "进行中_%s.json" % self._replay_tag
         # ================= 【v0.63】重赛（服务端不退出）=================
         # 用户 2026-10-23："这个后面的是一个需求……'再来一局'时，需要重启服务器，
         #   这其实是很麻烦的，再来一局干脆就不要重启服务器，保留名字，座位等等
@@ -585,8 +590,10 @@ class Room:
     def _save_replay(self, game, running=False):
         """把这一局的录像写到 `.userdata/对局录像/`，返回文件名（失败返回 None）。
 
-        running=False（局末）：写 `20261115_2050_2人局.json`，并删掉「进行中.json」。
-        running=True （每回合）：覆盖写 `进行中.json`，**不播报**。
+        running=False（局末）：写 `20261115_2050_2人局_<tag>.json`，并删掉自己的「进行中_<tag>.json」。
+        running=True （每回合）：覆盖写 `进行中_<tag>.json`，**不播报**。
+        ★ 为什么每局一个 tag：同机多开两个房主/两个本地客户端时，固定的
+          「进行中.json」会被两边互相覆盖；先结束的一局还会把另一局正在写的删掉。
         ★ 为什么要「进行中」：对局中途崩了 / 房主强杀进程，局末那次根本不会执行。
           有了它，最坏情况也只丢最后半回合 —— 而且这份文件本身就能 `replay.py` 重放。
 
@@ -603,17 +610,17 @@ class Room:
             if not os.path.isdir(d):
                 os.makedirs(d)
             if running:
-                nm = "进行中.json"
+                nm = self._running_replay
             else:
-                nm = "%s_%d人局.json" % (time.strftime("%Y%m%d_%H%M%S"),
-                                        len(game.players))
+                nm = "%s_%d人局_%s.json" % (time.strftime("%Y%m%d_%H%M%S"),
+                                            len(game.players), self._replay_tag)
             with open(os.path.join(d, nm), "w", encoding="utf-8", newline="\n") as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
             if running:
                 return nm
-            # 局末：正式的落好了，把"进行中"那份撤掉（否则文件夹里永远躺个半局）
+            # 局末：正式的落好了，把"进行中"那份撤掉（只删自己这一份）
             try:
-                os.remove(os.path.join(d, "进行中.json"))
+                os.remove(os.path.join(d, self._running_replay))
             except OSError:
                 pass
             self.bus.emit("—— 本局录像已保存：.userdata/对局录像/%s（重放：python replay.py %s）——"
@@ -1373,13 +1380,73 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             for kv in q[1].split("&"):
                 if kv.startswith("k="):
                     return urllib.parse.unquote(kv[2:])
-        return self.headers.get("X-PVP-Token") or ""
+        hdr = self.headers.get("X-PVP-Token")
+        if hdr:
+            return hdr
+        # 【v0.83.6】页面用 ?k= 打开一次之后，后续的静态文件 / 接口 / 战报流
+        #   不会再带查询串 —— 靠这一枚 cookie 认人（同源请求浏览器自动带）。
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            part = part.strip()
+            if part.startswith("pvp_k="):
+                return urllib.parse.unquote(part[len("pvp_k="):])
+        return ""
 
     def _authorized(self):
         want = self.auth_token
         if not want or self._peer_is_local():
             return True
         return hmac.compare_digest(self._given_token(), want)
+
+    # 【v0.83.6】给这一条响应补头用（目前只用来下发口令 cookie）
+    _extra_headers = ()
+
+    def end_headers(self):
+        for k, v in self._extra_headers:
+            self.send_header(k, v)
+        BaseHTTPRequestHandler.end_headers(self)
+
+    def _issue_cookie(self, path):
+        """页面带着口令打开成功 → 下发 cookie，后续同源请求自动带口令。
+
+        ★ 为什么用 cookie 而不是让前端每条请求都拼 `?k=`：
+          页面一旦打开，静态文件、`/api/…`、战报流（SSE）都是浏览器自己发的，
+          拼参数要改四五个页面；cookie 是同源自动带的，前端一行都不用动。
+        ★ 只在"页面本身"这条响应上下发：接口请求带不带都由浏览器决定，
+          少发几次、日志也干净。
+        """
+        self._extra_headers = ()
+        if not self.auth_token or self._peer_is_local():
+            return
+        if path not in ("/", "/index.html", "/host.html"):
+            return
+        if "pvp_k=" in (self.headers.get("Cookie") or ""):
+            return
+        if not hmac.compare_digest(self._given_token(), self.auth_token):
+            return
+        self._extra_headers = (
+            ("Set-Cookie",
+             "pvp_k=%s; Path=/; SameSite=Lax"
+             % urllib.parse.quote(self.auth_token, safe="")),)
+
+    def _need_key_page(self):
+        """没有口令就打开首页 → 给一句人话，不要扔 JSON 让人猜。"""
+        body = ("<!doctype html><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<style>body{background:#141414;color:#e8e8e8;font-family:sans-serif;"
+                "padding:28px;line-height:1.7}code{color:#9fe8c9}</style>"
+                "<h2>这个控制台要口令</h2>"
+                "<p>为了不让同一个 Wi-Fi 下的人看到你们的战报、也不让人乱点按钮，"
+                "控制台地址带了一段口令。</p>"
+                "<p>请用<b>房主那边打印出来的那条完整地址</b>打开"
+                "（形如 <code>http://192.168.x.x:端口/?k=口令</code>）。</p>"
+                "<p>如果你就是房主、只是在自己这台机器上："
+                "用 <code>http://127.0.0.1:端口/</code> 打开即可，本机不需要口令。</p>")
+        data = body.encode("utf-8")
+        self.send_response(403)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def log_message(self, fmt, *args):
         pass              # 默认日志太吵，关掉
@@ -1396,6 +1463,17 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     # ---------- GET ----------
     def do_GET(self):
         path = self.path.split("?")[0]
+        # 【v0.83.6】读也要口令：只挡写的话，局域网里任何人打开这个网址就能看
+        #   "你们打到哪一回合、谁在场、最近几十条战报"，还有玩家名。
+        #   ★ 页面用 ?k= 打开一次就够了：下面 _issue_cookie 把它写进 cookie，
+        #     之后的静态文件 / 接口 / 战报流都自动带上（前端一行不用改）。
+        if not self._authorized():
+            if path in ("/", "/index.html", "/host.html"):
+                return self._need_key_page()
+            return self._json({"ok": False,
+                               "err": "这个控制台要口令：用带 ?k=… 的地址打开"},
+                              code=403)
+        self._issue_cookie(path)
         if path in ("/", "/index.html", "/host.html"):
             return self._file("host.html")
         if path == "/host.js":
@@ -1433,6 +1511,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?")[0]
+        self._extra_headers = ()
         # 【v0.83.5】写操作要先过口令（本机回环免口令，见 _authorized 的注释）。
         #   ★ 为什么要挡：这个控制台绑 0.0.0.0，以前局域网里谁都能关房间/改设置。
         if not self._authorized():

@@ -652,6 +652,30 @@ USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版
 """
 
 
+def dry_run(binary, tag, base=None):
+    """只下载 + 校验，不覆盖；临时目录每次独立，失败也只清自己。
+
+    【2026-12-14】以前固定用 `.cache/_update_tmp`，finally 里整目录 rmtree；
+    和另一个进程的 install()（它用 `run-xxxx/` 子目录）并发时，会把对方正在
+    使用的暂存目录一起删掉 → PermissionError / 装半包。现在和 install() 一样：
+    每次 `mkdtemp(prefix="dry-", dir=tmp_parent)`，只删自己这个子目录。
+    """
+    base = base or BASE_DIR
+    tmp_parent = os.path.join(base, UPDATE_TMP)
+    os.makedirs(tmp_parent, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="dry-", dir=tmp_parent)
+    try:
+        p = os.path.join(tmp, "dry.zip")
+        with open(p, "wb") as f:
+            f.write(binary)
+        top, rels = inspect_zip(p, tag)
+        stage = os.path.join(tmp, "stage")
+        extract_to(p, stage)
+        smoke_import(os.path.join(stage, top))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if any(a in ("-h", "--help") for a in argv):
@@ -702,19 +726,8 @@ def main(argv=None):
         print("\n  下载完成：%d 字节" % len(binary))
 
         if dry:
-            # 只校验，不覆盖
-            tmp = os.path.join(BASE_DIR, UPDATE_TMP)
-            os.makedirs(tmp, exist_ok=True)
-            try:
-                p = os.path.join(tmp, "dry.zip")
-                with open(p, "wb") as f:
-                    f.write(binary)
-                top, rels = inspect_zip(p, info["tag"])
-                stage = os.path.join(tmp, "stage")
-                extract_to(p, stage)
-                smoke_import(os.path.join(stage, top))
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
+            # 只校验，不覆盖；临时目录独立，别碰并发 install 的暂存目录
+            dry_run(binary, info["tag"])
             print("校验通过（--dry-run：没有覆盖任何文件）。")
             return 0
 
