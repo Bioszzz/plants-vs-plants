@@ -119,7 +119,8 @@ DEFAULT_RULES = {
     #     但它【不再有默认 True】—— 不显式传就按这条规则走（见 Game.__init__）。
     "focus": 0,
     # 【v0.57】"牛头无敌"（103 牛角菱 · 勾取形态）—— ★ 默认【关】。
-    #   关（0）= 勾到 2 株，但一回合只有【1 株】真正出手（另一株被勾走、成[空]）。
+    #   关（0）= 勾到 2 株时，只要其中一株带[反馈湮灭]，就只【1 株】真正出手
+    #             （另一株被勾走、成[空]）；两株都不带反馈时两株都出手。
     #   开（1）= 勾到的 2 株【都出手】。于是：
     #     全场同名"实际结算"的株数 = 2 → 两株各自触发[反馈湮灭]
     #     → 勾取方拿 2 份反馈值（黑洞 = 9 + 9 = 18 颗种），代价是两株都成[空]。
@@ -184,8 +185,8 @@ RULE_OPTIONS = (
      "on": 1, "off": 0},
     # 【v0.57】★ 第三个"加强某株牌"的开关（前两个是丝瓜王朝 / 生命之神）。
     {"key": "hook_both", "name": "牛头无敌",
-     "desc": "牛角菱勾到 2 株时都让它们出手（默认只有 1 株出手）；"
-             "两株同时结算 → 各自触发[反馈湮灭]，勾取方拿双份反馈值",
+     "desc": "牛角菱勾到 2 株时：默认只有带[反馈湮灭]的 1 株出手"
+             "（不带的本来就两株都出手）；开 = 两株都出手，带反馈的各自触发[反馈湮灭]",
      "on": 1, "off": 0},
     # 【v0.77】★ 第二个"改整局行为"的开关（第一个是「战斗！爽」）。
     {"key": "liars", "name": "骗子们",
@@ -231,23 +232,47 @@ def rules_of(options):
     return out
 
 
+def _rule_int(value, allow_bool=False):
+    """规则值只认十进制整数（字符串也认）；布尔默认当脏值，仅 on/off 规则放行。"""
+    if isinstance(value, bool):
+        return int(value) if allow_bool else None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return None
+    if isinstance(value, str):
+        try:
+            return int(value.strip(), 10)
+        except ValueError:
+            return None
+    return None
+
+
 def normalize_rules(rules=None):
     """把接口层递来的（可能是脏数据的）房间规则折成合法值。
 
     照 start_seeds 的老规矩：脏数据 / 越界一律退回默认（绝不让一个填错的
-    输入框把整局搞崩）；负数夹到 0；只认 DEFAULT_RULES 里登记过的键，
-    未知键忽略（免得前端多传一个字段就悄悄改了规则）。"""
+    输入框把整局搞崩）。负数、小数、非数字都不再夹成 0；布尔只在 on/off
+    规则上认，`mult_cap` 的数字位不认 true/false；只认 DEFAULT_RULES 里
+    登记过的键，未知键忽略（免得前端多传一个字段就悄悄改了规则）。
+    `mult_cap` 的合法值是任意非负整数（0 = 不封顶），其余规则只认各自的
+    on/off。"""
     out = dict(DEFAULT_RULES)
     if not isinstance(rules, dict):
         return out
     for k in DEFAULT_RULES:
         if k not in rules:
             continue
-        try:
-            v = int(rules[k])
-        except (TypeError, ValueError):
+        v = _rule_int(rules[k], allow_bool=(k != "mult_cap"))
+        if v is None:
             continue
-        out[k] = max(0, v)
+        if k == "mult_cap":
+            if v >= 0:
+                out[k] = v
+            continue
+        opt = next((o for o in RULE_OPTIONS if o["key"] == k), None)
+        if opt is not None and v in (opt["on"], opt["off"]):
+            out[k] = v
     return out
 
 
@@ -292,7 +317,7 @@ def describe_rules(rules):
         out.append("冷冻技术关闭（复活只带种子+生命，火种/水滴/超防/免疫/倍耗/鱼腥味全清零）")
     # 【v0.57】"牛头无敌"：默认关，只在开了的时候吭一声。
     if rules.get("hook_both", DEFAULT_RULES["hook_both"]):
-        out.append("牛头无敌（牛角菱勾到的 2 株都出手，各自触发[反馈湮灭]）")
+        out.append("牛头无敌（牛角菱勾到的 2 株都出手；带反馈的各自触发[反馈湮灭]）")
     return out
 
 
@@ -1917,9 +1942,9 @@ PLANTS["黑洞大王花"] = PlantSpec(
 #      而应该每个结算顺序都发生一次；因为提前已经选定了目标，所以只要插入
 #      要勾取的植物的结算阶段之前、上一个结算阶段之后就可以。"
 #     → 落地 = engine._hook_pass(stage)，在每个结算阶段【开始时】兑现一次。
-#   ★ 数量口径：勾到 2 株，默认只有 1 株真出手（"勾到 2 株也只能出手 1 株"）；
-#     可选规则「牛头无敌」（hook_both）放开成两株都出手 → 各自触发[反馈湮灭]
-#     → 双份反馈值（黑洞 9+9 = 18）。
+#   ★ 数量口径：勾到 2 株，默认只有带[反馈湮灭]的 1 株真出手（只要其中一株带反馈）；
+#     两株都不带反馈时两株都出手。可选规则「牛头无敌」（hook_both）放开成两株都出手
+#     → 带反馈的各自触发[反馈湮灭] → 双份反馈值（黑洞 9+9 = 18）。
 PLANTS["牛角菱"] = PlantSpec(
     "牛角菱", no="103", cost_seed=10,
     attack=Attack(ATTR_PING, bao=2, san=2),
@@ -1927,8 +1952,9 @@ PLANTS["牛角菱"] = PlantSpec(
     hook_same=2, hook_act=1, hook_def_per=2,
     desc="释放时【形态二选一】：(1) 攻击形态 = 散连击 2 次（打两个不同的人，"
          "每次伤1，暴 2、防 5）；(2) 勾取形态 = 勾走场上【两株同名植物】收为己用，"
-         "防 = 5 + 所向×2（勾满 2 株 → 防 9）；默认只有 1 株真出手，"
-         "另一株被勾后成[空]；房间规则「牛头无敌」可让两株都出手")
+         "防 = 5 + 所向×2（勾满 2 株 → 防 9）；默认只有带[反馈湮灭]的 1 株真出手"
+         "（两株都不带反馈则两株都出手），带反馈的另一株被勾后成[空]；"
+         "房间规则「牛头无敌」可让两株都出手")
 
 
 # ======================================================================

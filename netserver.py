@@ -1374,6 +1374,18 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return False
         return host in ("127.0.0.1", "::1", "localhost", "0.0.0.0")
 
+    def _cookie_token(self):
+        """只读 Cookie 里的 pvp_k；没有就返回空串。
+
+        ★ 单独抽出来，是因为 _issue_cookie 需要比较“旧 cookie 是不是当前口令”，
+          不能只看“有没有 pvp_k=” —— 那正是 B3 的根因。
+        """
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            part = part.strip()
+            if part.startswith("pvp_k="):
+                return urllib.parse.unquote(part[len("pvp_k="):])
+        return ""
+
     def _given_token(self):
         q = self.path.split("?", 1)
         if len(q) == 2:
@@ -1385,11 +1397,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return hdr
         # 【v0.83.6】页面用 ?k= 打开一次之后，后续的静态文件 / 接口 / 战报流
         #   不会再带查询串 —— 靠这一枚 cookie 认人（同源请求浏览器自动带）。
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            part = part.strip()
-            if part.startswith("pvp_k="):
-                return urllib.parse.unquote(part[len("pvp_k="):])
-        return ""
+        return self._cookie_token()
 
     def _authorized(self):
         want = self.auth_token
@@ -1419,7 +1427,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         if path not in ("/", "/index.html", "/host.html"):
             return
-        if "pvp_k=" in (self.headers.get("Cookie") or ""):
+        # ★【B3】不能“只要带着 pvp_k 就 return”：房主重启后 token 变了，
+        #   浏览器拿的还是旧 cookie，静态文件/SSE 会继续 403。
+        #   正确判据是【旧 cookie 的值 == 当前 token】；不相等就让下面的
+        #   Set-Cookie 把它刷新掉（本次请求能走到这里，说明 ?k=/X-PVP-Token
+        #   已经通过 _authorized）。
+        old = self._cookie_token()
+        if old and hmac.compare_digest(old, self.auth_token):
             return
         if not hmac.compare_digest(self._given_token(), self.auth_token):
             return

@@ -19,6 +19,7 @@ const CACHE_NS = 'lab';   // 【2026-12-02】落 .cache/options.json，不再是
 let RULE_OPTIONS = [];
 let STATUS = { state: 'idle' };
 let formInit = false;
+let rulesApplied = false;
 let polling = false;
 
 /* ---------- 缓存：上次配的参数/名字/规则 ---------- */
@@ -75,6 +76,7 @@ function renderNames(prefer) {
 function ensureRules(opts, defs) {
   if (RULE_OPTIONS.length || !opts || !opts.length) return;
   RULE_OPTIONS = opts;
+  defs = defs || {};
   const cache = loadCache().rules || {};
   const box = $('f-rules');
   box.innerHTML = '';
@@ -84,7 +86,8 @@ function ensureRules(opts, defs) {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.id = 'f-rule-' + o.key;
-    cb.checked = (o.key in cache) ? !!cache[o.key] : !!o.default_on;
+    const defaultOn = (o.key in defs) ? (defs[o.key] === o.on) : !!o.default_on;
+    cb.checked = (o.key in cache) ? !!cache[o.key] : defaultOn;
     lab.appendChild(cb);
     // 【v0.73】名称 + 一行简介（一直显示，不再只藏在 title 里）——
     //   用户 2026-10-27："规则集添加简介"。勾选框只占左边一格，文字竖排两行。
@@ -102,6 +105,30 @@ function ensureRules(opts, defs) {
     }
     lab.appendChild(tx);
     box.appendChild(lab);
+  });
+}
+
+/* 把服务端当前房间的 rules 铺到勾选框上（与 host.js 的 applyRulesToUI 同口径）。
+   ★ 只在“开局中 / 首次拿到状态 / 刚结束”时调；每 2 秒轮询不能反复覆盖
+     房主正在编辑的下一局设置。 */
+function applyRulesToUI(rules) {
+  rules = rules || {};
+  RULE_OPTIONS.forEach(o => {
+    const cb = $('f-rule-' + o.key);
+    if (!cb) return;
+    const v = (rules[o.key] === undefined)
+      ? (o.default_on ? o.on : o.off) : rules[o.key];
+    cb.checked = (v === o.on);
+  });
+}
+
+function sameRules(a, b) {
+  a = a || {};
+  b = b || {};
+  return RULE_OPTIONS.every(o => {
+    const av = (a[o.key] === undefined) ? (o.default_on ? o.on : o.off) : a[o.key];
+    const bv = (b[o.key] === undefined) ? (o.default_on ? o.on : o.off) : b[o.key];
+    return av === bv;
   });
 }
 
@@ -166,6 +193,18 @@ function applyStatus(st) {
   if (st.rule_options) ensureRules(st.rule_options, st.rules_default);
 
   const busy = (st.state === 'waiting' || st.state === 'playing');
+  // 【2026-12-14】房间规则以服务端为准；但每 2 秒轮询不能在房主编辑时反复覆盖。
+  //   · 开局中 → 勾选框本来就被锁住，直接铺当前规则；
+  //   · 首次拿到非默认规则 / 刚结束非默认规则 → 铺一次；
+  //   · 其余时候保留 .cache/options.json 里“下一次开局”的设置。
+  if (st.rules && st.rules_default) {
+    const differs = !sameRules(st.rules, st.rules_default);
+    const roomEnded = (st.state === 'ended' && _prevState !== 'ended');
+    if (busy || (differs && (roomEnded || !rulesApplied))) {
+      applyRulesToUI(st.rules);
+      rulesApplied = true;
+    }
+  }
   // ★ 只有带 seats 的那份状态才算"完整"（= GET /api/lab/status 的返回）。
   //   SSE 一订阅就先回放一条 Room 的裸 status（不带 seats），要是拿它去填表单，
   //   名字框会退回默认的"真人1/2/3"，跟战报里的真名对不上。

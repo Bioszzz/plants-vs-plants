@@ -997,7 +997,7 @@ class Game:
         #   ★ 引擎【只读 self.rules】，绝不把某个开关写死在结算里 ——
         #     否则以后每加一个房间选项就要改一次引擎。规则名与默认值都登记在
         #     plants_data.DEFAULT_RULES；这里只负责把脏数据折成合法值。
-        #   归一化在 normalize_rules 里做（负数夹 0、未知键忽略、脏数据退回默认）。
+        #   归一化在 normalize_rules 里做（负数/越界退回默认、未知键忽略）。
         self.rules = normalize_rules(rules)
         # 【v0.77.1】"全神贯注"落地点：只有这一处把"单挑要不要自动锁目标"定下来。
         #   ★ 别在别处再写一次 `self.rules["focus"]` —— 那会变成"同一件事两个落点"
