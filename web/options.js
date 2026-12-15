@@ -37,17 +37,46 @@ function optGet(ns) {
   return out;
 }
 
-/** 合并 patch 进 ns，并异步 POST 落盘。调用方不用等回执。 */
+/** 两个值算不算"一样"：原始值直接比，对象/数组按 JSON 比内容。
+ *  只用来判断"这一项有没有被改过"，不追求通用深比较。 */
+function optSame(a, b) {
+  if (a === b) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; }
+  }
+  return false;
+}
+
+/** 合并 patch 进 ns，并异步 POST 落盘。调用方不用等回执。
+ *
+ * ★★【v0.83.9】只发【真的改了】的那些键 —— 修的是"整段覆盖"：
+ *   旧写法把合并后的整段 `cur` 当 data 发出去，而 `cur` 是【页面加载那一刻】
+ *   的快照。于是两个页面（或两台机器）同时开着时，A 改了规则 X、B 随后保存
+ *   规则 Y，B 那份 POST 里带着 X 的旧值，服务端 `cur.update(patch)` 一 merge
+ *   就把 A 的改动冲回去了（B3）。
+ *   现在：patch 里与本地快照相同的键一律不发；服务端本来就只 merge 收到的键
+ *   （paths.save_options），所以"没发"= "没有碰"。
+ *   ★ 并发写同一个键仍是"后写的赢"——那是真冲突，不做仲裁（要做得上 revision）。
+ */
 function optSet(ns, patch) {
   var cur = OPT[ns];
   if (!cur || typeof cur !== 'object') cur = {};
-  for (var k in patch) if (Object.prototype.hasOwnProperty.call(patch, k)) cur[k] = patch[k];
+  var changed = null;
+  for (var k in patch) {
+    if (!Object.prototype.hasOwnProperty.call(patch, k)) continue;
+    if (!Object.prototype.hasOwnProperty.call(cur, k) || !optSame(cur[k], patch[k])) {
+      if (!changed) changed = {};
+      changed[k] = patch[k];
+    }
+    cur[k] = patch[k];
+  }
   OPT[ns] = cur;
+  if (!changed) return;          // 一个键都没变：一个字节都不用发
   try {
     fetch('/api/options', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ns: ns, data: cur })
+      body: JSON.stringify({ ns: ns, data: changed })
     }).catch(function () {});
   } catch (e) {}
 }

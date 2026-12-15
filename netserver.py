@@ -1895,6 +1895,20 @@ def main(argv=None):
         threading.Timer(0.4, lambda: webbrowser.open(
             "http://127.0.0.1:%d/" % console_port)).start()
 
+    # 【v0.83.9】控制台模式也要认 `--rule`。
+    #   以前这条分支根本没有 —— `--rule` 解析进 opt["rules"] 后，只有下面
+    #   "带位置参数立刻开局"那条路把它交给 room.start()；控制台模式（不带位置
+    #   参数）解析完就丢了，`/api/host/status` 里永远是默认规则，房主以为设上了。
+    #   这里补一句「不开局、只写进房间」的 set_config（与页面「确定（保存设置）」
+    #   同一条路，校验口径也一样）。
+    if opt["total"] is None and opt["rules"]:
+        ok, err = room.set_config(rules=opt["rules"])
+        if not ok:
+            print("[错误] --rule 没写进房间：%s" % err)
+            return 1
+        print("  --rule 已写进房间（开机后就是这个规则集）：")
+        print(describe_rules(room.rules))
+
     # ---- 老用法：带参数 = 立刻开局，打完就退出（脚本 / 测试依赖这条）----
     if opt["total"] is not None:
         ok, err = room.start(opt["total"], opt["bots"], opt["seeds"], opt["port"],
