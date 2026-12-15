@@ -158,6 +158,23 @@
   margin: 18px 0 4px;
 }
 
+/* 【v0.83.10】风味不止一句时：「还有 N 句」可点，展开后逐句列出。
+   ★ 多句当成【一整块引文，只是分了行】—— 层级只落在左边那根 3px 金线上，
+     不落在字号/透明度上：整块同字号、同色、同行距，缩字号会被读成"注解"。 */
+.cx-flavor-more {
+  display: inline-block;
+  margin-left: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  border-bottom: 1px dashed var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.cx-flavor-more:hover { color: var(--gold); border-bottom-color: var(--gold); }
+/* 主句与展开句共用外层 .cx-flavor 的边框和内边距 → 竖线连续、左沿对齐 */
+.cx-flavor-rest { margin: 0; }
+.cx-flavor-rest > div { line-height: 1.7; }
+
 .cx-sec { margin-top: 20px; }
 .cx-sec-h {
   font-size: 11px;

@@ -3,8 +3,15 @@
 
 == 这个文件是什么 ==
 图鉴（web/codex.html）里每株植物的两段文本：
-    flavor —— 一句冷吐槽（≤ 30 字）
+    flavor —— 风味吐槽，**1~5 句**（每句 ≤ 30 字）；第一句是主句，其余是"还有 N 句"里的
     story  —— 背景 / 彩蛋 / 牢骚（50~90 字）
+
+★ 【v0.83.10】flavor 可以是**一句**，也可以是**多句**：
+    存成字符串   = 只有一句（老格式，一个字都不用改）
+    存成数组     = 多句，顺序即"主句在前"
+  读的时候一律归一成**句子列表**（`flavor_lines()`），所以下游只管"这是一个列表"；
+  写回去的时候一句仍然存成字符串（`pack_flavor()`）—— 这样老条目在 git diff 里
+  不会莫名其妙整文件翻掉。
 
 ★ 【v0.83.1 起】文案有**两个源**，本文件负责"怎么读、怎么合"：
 
@@ -62,6 +69,40 @@ SEED_ALIAS = _os.path.join(_HERE, "codex_text_seed.json")
 TEXT_PATH = _paths.CODEX_TEXT_FILE
 FIELDS = ("flavor", "story")
 
+# 【v0.83.10】风味的句数上限。只挡保存（人写的），读的时候不截断 ——
+#   手改 json 写了 7 句就照显示 7 句，绝不静默吞掉人家的字。
+FLAVOR_MAX = 5
+FLAVOR_LINE_MAX = 60
+
+
+def flavor_lines(v):
+    """把存储里的风味值归一成【句子列表】。
+
+    接受三种写法（都要兼容，因为文件是手改得动的）：
+      "一句话"                 → ["一句话"]
+      "第一句\\n第二句"        → ["第一句", "第二句"]（老作者可能就在一个字符串里换行）
+      ["第一句", "第二句"]     → 同上
+    去空白、丢空行；不是这几种形状 → []。
+    """
+    if isinstance(v, str):
+        parts = v.split("\n")
+    elif isinstance(v, (list, tuple)):
+        parts = []
+        for it in v:
+            if isinstance(it, str):
+                parts.extend(it.split("\n"))
+    else:
+        return []
+    return [s.strip() for s in parts if s and s.strip()]
+
+
+def pack_flavor(v):
+    """写回存储时的形状：一句 = 字符串（老格式），多句 = 数组。"""
+    lines = flavor_lines(v)
+    if not lines:
+        return ""
+    return lines[0] if len(lines) == 1 else lines
+
 
 def seed_file():
     """发行源实际在哪：发行包里是中文名，APK 的 assets 里是 ASCII 别名。"""
@@ -82,9 +123,12 @@ def _read(path):
         if not isinstance(v, dict):
             continue
         cur = {}
-        for f in FIELDS:
-            if isinstance(v.get(f), str) and v.get(f).strip():
-                cur[f] = v[f]
+        # flavor：字符串 / 数组都归一成句子列表（v0.83.10）
+        _fl = flavor_lines(v.get("flavor"))
+        if _fl:
+            cur["flavor"] = _fl
+        if isinstance(v.get("story"), str) and v.get("story").strip():
+            cur["story"] = v["story"]
         if cur:
             out[k] = cur
     return out

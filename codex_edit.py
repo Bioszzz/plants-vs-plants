@@ -93,16 +93,29 @@ def save(key, flavor=None, story=None):
     data = codex_text.overlay()
     base = (codex_text.origin().get(key) or {})
     cur = dict(data.get(key) or {})
-    for f, v in (("flavor", flavor), ("story", story)):
-        if v is None:
-            continue
-        v = str(v).replace("\r\n", "\n").strip()
-        if v and v == base.get(f):
-            cur.pop(f, None)          # 改回和发行版一样 → 不算改动
-        elif v:
-            cur[f] = v
+
+    # ---- flavor：1~5 句（v0.83.10）。传字符串 / 数组都收，内部按"句子列表"比 ----
+    if flavor is not None:
+        lines = codex_text.flavor_lines(flavor)
+        if len(lines) > codex_text.FLAVOR_MAX:
+            return False, ("风味最多 %d 句（现在 %d 句）"
+                           % (codex_text.FLAVOR_MAX, len(lines)))
+        for _i, _ln in enumerate(lines, 1):
+            if len(_ln) > codex_text.FLAVOR_LINE_MAX:
+                return False, ("风味第 %d 句太长（%d 字，上限 %d 字）"
+                               % (_i, len(_ln), codex_text.FLAVOR_LINE_MAX))
+        if not lines or lines == (base.get("flavor") or []):
+            cur.pop("flavor", None)     # 空 = 撤掉覆盖；改回发行版那句 = 不算改动
         else:
-            cur.pop(f, None)          # 空串 = 撤掉覆盖
+            cur["flavor"] = codex_text.pack_flavor(lines)
+
+    # ---- story：一段（保持原样：\r\n 归一、首尾去白）----
+    if story is not None:
+        v = str(story).replace("\r\n", "\n").strip()
+        if not v or v == base.get("story"):
+            cur.pop("story", None)
+        else:
+            cur["story"] = v
     if cur:
         data[key] = cur
     else:
@@ -139,6 +152,7 @@ def diff():
 
     ★ 这是「合并」面板的内容：old 红、new 绿。
     ★ 与发行源相同的字段不出现 —— 玩家源本来就是差异，重复判一次是防御。
+    ★ flavor 的 old / new 都是**句子列表**（v0.83.10），前端自己 join 成一行显示。
     """
     base = codex_text.origin()
     over = codex_text.overlay()
@@ -176,7 +190,11 @@ def merge():
             skipped.append(it["key"])
             continue
         cur = dict(seed.get(it["key"]) or {})
-        cur[it["field"]] = it["new"]
+        val = it["new"]
+        # 风味在内存里是句子列表，写盘时一句存字符串、多句存数组
+        if it["field"] == "flavor":
+            val = codex_text.pack_flavor(val)
+        cur[it["field"]] = val
         seed[it["key"]] = cur
         touched.add(it["key"])
 
@@ -203,5 +221,6 @@ def state():
         "changed": codex_text.changed_keys(),
         "file": ".userdata/图鉴文案.json",
         "fields": list(LOCK_FIELDS),
+        "flavor_max": codex_text.FLAVOR_MAX,      # 前端拿它写"最多 N 句"
         "count": len(codex_text.load()),
     }

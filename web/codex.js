@@ -36,6 +36,29 @@
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  /* 【v0.83.10】风味是"1~N 句"：存储里可能是字符串（老格式，一句），
+     也可能是数组（多句）。渲染 / 编辑 / 搜索 / diff 都先过这一道，
+     别在各处各猜一次 —— 后端 codex_text.flavor_lines() 是同一个口径。 */
+  function flavorLines(v) {
+    var out = [];
+    if (!v) return out;
+    function eat(s) {
+      String(s).split('\n').forEach(function (x) {
+        x = x.replace(/\s+$/, '').replace(/^\s+/, '');
+        if (x) out.push(x);
+      });
+    }
+    if (typeof v === 'string') eat(v);
+    else if (v instanceof Array) v.forEach(function (it) { if (typeof it === 'string') eat(it); });
+    return out;
+  }
+
+  /* diff 面板里把句子列表显示成一行 */
+  function joinLines(v) {
+    if (v instanceof Array) return v.join(' / ');
+    return String(v == null ? '' : v);
+  }
+
   /* 占位美术：与战斗页 app.js 里的 hueOf / artStyle 同一套算法，
      保证同一株植物在图鉴和对局里颜色一致。 */
   function hueOf(name) {
@@ -120,7 +143,7 @@
     if (/^\d+$/.test(q)) return p.no === q || p.no_prefix === q;
     var t = TEXT[p.name] || {};
     var hay = (p.name || '') + ' ' + (p.desc || '') + ' ' +
-              (t.flavor || '') + ' ' + (t.story || '');
+              flavorLines(t.flavor).join(' ') + ' ' + (t.story || '');
     return hay.indexOf(q) >= 0;
   }
 
@@ -185,9 +208,9 @@
              '<div class="cx-edit-h">改这一株的文案 ' +
                '<span class="cx-edit-tip">（写进 .userdata/图鉴文案.json —— 这是你的玩家源，不动发行版）</span>' +
              '</div>' +
-             '<label class="cx-edit-l">风味（一句吐槽）' +
-               '<textarea id="cx-e-flavor" rows="2" spellcheck="false">' +
-                 esc(t.flavor || '') + '</textarea></label>' +
+             '<label class="cx-edit-l">风味（1~5 句，每行一句；第一句当主句）' +
+               '<textarea id="cx-e-flavor" rows="3" spellcheck="false">' +
+                 esc(flavorLines(t.flavor).join('\n')) + '</textarea></label>' +
              '<label class="cx-edit-l">档案（背景 / 彩蛋）' +
                '<textarea id="cx-e-story" rows="6" spellcheck="false">' +
                  esc(t.story || '') + '</textarea></label>' +
@@ -204,7 +227,24 @@
     }
 
     if (t.flavor) {
-      h += '<div class="cx-flavor">「' + esc(t.flavor) + '」</div>';
+      var FL = flavorLines(t.flavor);
+      if (FL.length) {
+        h += '<div class="cx-flavor">';
+        h += '<div class="cx-flavor-main">「' + esc(FL[0]) + '」';
+        if (FL.length > 1) {
+          h += '<span class="cx-flavor-more" id="cx-fl-more">还有 ' +
+               (FL.length - 1) + ' 句 ⌄</span>';
+        }
+        h += '</div>';
+        if (FL.length > 1) {
+          h += '<div class="cx-flavor-rest" id="cx-fl-rest" hidden>' +
+               FL.slice(1).map(function (s) { return '<div>「' + esc(s) + '」</div>'; }).join('') +
+               '</div>';
+        }
+        h += '</div>';
+      } else {
+        h += '<div class="cx-flavor cx-missing">（这一株还没写风味文案）</div>';
+      }
     } else {
       h += '<div class="cx-flavor cx-missing">（这一株还没写风味文案）</div>';
     }
@@ -231,6 +271,20 @@
     $('codex-detail').innerHTML = h;
     if (EDITABLE && $('cx-edit-on')) {
       $('cx-edit-on').onclick = function () { EDITING = p.name; renderDetail(p); };
+    }
+    /* 【v0.83.10】"还有 N 句"——默认折叠，点一下全展开。
+       为什么默认折叠而不是随机挑一句：主句得是稳定的，作者校对、文档引用、
+       玩家截图才对得上同一句；多出来的那句提供"翻牌"的乐趣就够了。 */
+    if ($('cx-fl-more') && $('cx-fl-rest')) {
+      $('cx-fl-more').onclick = function () {
+        var rest = $('cx-fl-rest');
+        var more = $('cx-fl-more');
+        if (!rest || !more) return;
+        rest.hidden = !rest.hidden;
+        more.textContent = rest.hidden
+          ? ('还有 ' + (flavorLines(t.flavor).length - 1) + ' 句 ⌄')
+          : '收起 ⌃';
+      };
     }
   }
 
@@ -259,7 +313,7 @@
       lock(true); show('保存中……');
       apiPost('/api/codex-edit/save', {
         key: p.name,
-        flavor: $('cx-e-flavor').value,
+        flavor: flavorLines($('cx-e-flavor').value),
         story: $('cx-e-story').value
       }).then(function (j) {
         if (!j.ok) { show(j.err || '保存失败', true); lock(false); return; }
@@ -332,11 +386,12 @@
       mask.className = 'cx-mask';
       var rows = items.map(function (it) {
         var f = it.field === 'flavor' ? '风味' : '档案';
+        var o = joinLines(it.old), n = joinLines(it.new);
         return '<div class="cx-diff-row">' +
                  '<div class="cx-diff-k">' + esc(it.key) + ' · ' + f + '</div>' +
-                 (it.old ? '<div class="cx-diff-old">' + esc(it.old) + '</div>'
-                         : '<div class="cx-diff-old cx-diff-none">（发行版这株还没有这句）</div>') +
-                 '<div class="cx-diff-new">' + esc(it.new) + '</div>' +
+                 (o ? '<div class="cx-diff-old">' + esc(o) + '</div>'
+                    : '<div class="cx-diff-old cx-diff-none">（发行版这株还没有这句）</div>') +
+                 '<div class="cx-diff-new">' + esc(n) + '</div>' +
                '</div>';
       }).join('');
       mask.innerHTML =
