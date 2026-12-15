@@ -887,6 +887,113 @@ def answer_out(v):
     return {"repr": repr(v)}
 
 
+# ======================================================================
+# 【v0.83.8·占位】勾取者的"如果勾取成功，让它打谁"—— 唯一解释器
+#
+#   同一份答案原来被四处各解释一遍：
+#     · _hook_target_questions  提问      cands = attack_cands(owner, hooker)
+#     · _apply_hook_targets     落地      同上
+#     · _cond_target_text       播报      others_alive(owner)   ← 算错了人
+#     · _cond_target_players    两侧      others_alive(hooker)
+#   播报那处的候选与另外三处【相反】（剔原主人、留勾取者），于是勾取者选
+#   "原主人"（题面里明明列着这一项、落地也照打）时，战报写「（未选）」——
+#   v0.71 起一直在，2026-12-14 第四轮审查用样例对局复现。
+#
+#   ★ 现在：候选只由调用方给一次（attack_cands），本类只解释答案；
+#     "答案 → 目标"只在 pairs()，"答案 → 战报字"只在 text()。
+#   ★ 以后统一改战报：只动子类的 text()，别在调用点再拼一遍字 ——
+#     这一层就是给那次重构留的占位。
+#   ★ 加新形态 = 加一个子类 + 在 hook_target() 里登记一行。
+# ======================================================================
+class HookTarget:
+    """基类：一份"条件目标"答案的解释器（多态）。"""
+
+    kind = "?"
+
+    def __init__(self, value, cands):
+        self.value = value
+        self.cands = list(cands or [])
+
+    # ---------- 两个出口：落地 / 战报 ----------
+    def pairs(self):
+        """[(玩家, 发数)] —— 顺序即出手顺序。""" 
+        raise NotImplementedError
+
+    def players(self):
+        """展开后的目标序列（空 = 这一击没有目标，调用方按"不改 plans"处理）。"""
+        out = []
+        for t, n in self.pairs():
+            out += [t] * n
+        return out
+
+    def text(self):
+        """【战报】人名串 —— 与 players() 同源，绝不另算一遍。"""
+        raise NotImplementedError
+
+
+class HookSingle(HookTarget):
+    """单体：答案 = 一个 idx。对不上候选就退回第一个（老口径，未改）。"""
+
+    kind = "single"
+
+    def pairs(self):
+        t = next((c for c in self.cands if c.idx == self.value), None)
+        if t is None and self.cands:
+            t = self.cands[0]
+        return [(t, 1)] if t is not None else []
+
+    def text(self):
+        p = self.pairs()
+        return p[0][0].tag if p else "（未选）"
+
+
+class HookSpread(HookTarget):
+    """散连击：答案 = idx 列表；空列表是合法的"空目标"，不退回。"""
+
+    kind = "spread"
+
+    def pairs(self):
+        if not isinstance(self.value, list):
+            return []
+        return [(c, 1) for c in self.cands if c.idx in self.value]
+
+    def text(self):
+        return "、".join(t.tag for t, _n in self.pairs()) or "（未选）"
+
+
+class HookBurst(HookTarget):
+    """连击分批发数：答案 = [(idx, 发数)]；同一目标出现两次就累加。"""
+
+    kind = "burst"
+
+    def pairs(self):
+        by = {c.idx: c for c in self.cands}
+        order, count = [], {}
+        for tidx, n in (self.value or []):
+            t = by.get(tidx)
+            if t is None or n <= 0:
+                continue
+            if t.idx not in count:
+                order.append(t)
+                count[t.idx] = 0
+            count[t.idx] += n
+        out = [(t, count[t.idx]) for t in order]
+        if not out and self.cands:
+            out = [(self.cands[0], 1)]
+        return out
+
+    def text(self):
+        return "、".join("%s×%d" % (t.tag, n) for t, n in self.pairs()) or "（未选）"
+
+
+_HOOK_TARGETS = {"single": HookSingle, "spread": HookSpread, "burst": HookBurst}
+
+
+def hook_target(kind, value, cands):
+    """按形态造解释器。未知形态按单体外理（与旧实现"除 spread/burst 外都是 single"一致）。"""
+    return _HOOK_TARGETS.get(kind, HookSingle)(value, cands)
+
+
 def answer_in(v, players):
     """回放时把编号查回 Player。players = Game.players（按 idx-1 索引）。"""
     if isinstance(v, dict):
@@ -4307,21 +4414,22 @@ class Game:
                      % (p.tag, spec.name, self._charge_report(p, 0)))
             p.field.tag_seg = spent
 
-    def _cond_target_text(self, owner, kind, v):
-        """条件目标的人名串（只用于播报，不做任何判定）。"""
-        cands = self.others_alive(owner)
-        if kind == "single":
-            t = next((c for c in cands if c.idx == v), None)
-            return t.tag if t else "（未选）"
-        if kind == "spread":
-            picked = [c for c in cands if isinstance(v, list) and c.idx in v]
-            return "、".join(c.tag for c in picked) or "（未选）"
-        seq = []
-        for tidx, c in (v or []):
-            t = next((x for x in cands if x.idx == tidx), None)
-            if t is not None and c > 0:
-                seq.append("%s×%d" % (t.tag, c))
-        return "、".join(seq) or "（未选）"
+    def _cond_target(self, owner, hooker, kind=None, v=None):
+        """勾取者"如果勾取成功打谁"的【唯一】解释器（见模块级 HookTarget）。
+
+        ★ 候选只有一份：attack_cands(owner, hooker) —— 与提问
+          （_hook_target_questions）、落地（_apply_hook_targets）同一来源。
+          以前播报那处自己算成 others_alive(owner)，勾取者选"原主人"时
+          就找不到人、写成「（未选）」，而结算照打（2026-12-14 修）。
+        ★ kind / v 不传 = 从 cond_plans 里取（两侧解析那条路）；
+          返回 None = 勾取者压根没答这份。
+        """
+        if kind is None:
+            cond = self.cond_plans.get((hooker.idx, owner.idx)) or {}
+            if "target" not in cond:
+                return None
+            kind, v = cond["target"]
+        return hook_target(kind, v, self.attack_cands(owner, hooker))
 
     def _hook_cond_charge(self):
         """【v0.71】勾取者答："如果勾取成功，让它充几颗"（耗的仍是被勾者的种子）。"""
@@ -4423,29 +4531,14 @@ class Game:
         ★ 为什么需要：**闪击的两侧要按勾取者选的目标算** —— 原主人那个目标在
           勾取兑现后就作废了，用它算出来的两侧是错的（用户 2026-10-27 这局：
           勾取者被允许"弹向目标本人"，然后结算时判声明失效，等于白问一次）。
-        ★ 解析规则必须与 _apply_hook_targets 完全一致，所以只此一处。
-          返回 None = 勾取者压根没答这份。
+        ★【v0.83.8】解析搬进 HookTarget.players()，与落地
+          （_apply_hook_targets）、播报（_cond_target.text()）同一份实现 ——
+          原来这里自己算一遍（cands 还用的是 others_alive(hooker)），
+          是"同一件事四个落点"里的一处。
+          返回 None = 勾取者压根没答这份；[] = 没有目标。
         """
-        cond = self.cond_plans.get((hooker.idx, owner.idx)) or {}
-        if "target" not in cond:
-            return None
-        kind, v = cond["target"]
-        cands = self.others_alive(hooker)
-        if not cands:
-            return []
-        if kind == "single":
-            t = next((c for c in cands if c.idx == v), cands[0])
-            return [t]
-        if kind == "spread":
-            return [c for c in cands if isinstance(v, list) and c.idx in v]
-        idxmap = {c.idx: c for c in cands}
-        tg = []
-        for tidx, c in (v or []):
-            t = idxmap.get(tidx)
-            if t is None or c <= 0:
-                continue
-            tg += [t] * c
-        return tg or [cands[0]]
+        obj = self._cond_target(owner, hooker)
+        return None if obj is None else obj.players()
 
     def _apply_cond(self, owner, hooker):
         """【v0.71】勾取【兑现】了 → 把勾取者那套条件方案盖上去。"""
@@ -4913,58 +5006,43 @@ class Game:
         # 【v0.71】只登记，不落地 —— 勾取在结算阶段兑现时才盖上去（_apply_cond）
         for owner, hooker, kind, v in jobs:
             self.cond_plans.setdefault((hooker.idx, owner.idx), {})["target"] = (kind, v)
+            # ★【v0.83.8】人名串来自同一个解释器（同一份候选 attack_cands）——
+            #   不再另算一遍 others_alive(owner)，否则勾取者选"原主人"会写成
+            #   「（未选）」而结算照打（2026-12-14 第四轮审查样例 1）。
             self.say("%s 声明：如果勾取成功 → 让 %s 的【%s】打 %s"
                      % (hooker.tag, owner.tag, owner.field.spec.name,
-                        self._cond_target_text(owner, kind, v)))
+                        self._cond_target(owner, hooker, kind, v).text()))
         return jobs
 
     def _apply_hook_targets(self, jobs):
         """把勾取者选的答案落到【被勾那株】的 plans 上，并按它的形态展开。
 
         ★【v0.70】jobs 现在自带答案（见 _hook_target_questions 的说明）。
+        ★【v0.83.8】"答案 → 目标"交给 HookTarget.players()（与两侧、播报同一份），
+          这里只负责把结果写进 plans + 播报措辞（那一句以后统一改战报时再动）。
         """
         for owner, hooker, kind, v in jobs:
             if not owner.alive or owner.field is None:
                 continue
-            # ★【v0.72】与 _hook_target_questions 必须用【同一份】候选，
-            #   否则答案编号对不上（候选按勾取者算：不含他、含原主人）。
-            # ★ 与 _hook_target_questions 必须用【同一个】候选函数（v0.77.1 起是
-            #   attack_cands）—— 否则答案编号对不上。
-            cands = self.attack_cands(owner, hooker)
             spec = owner.field.spec
-            if kind == "single":
-                t = next((c for c in cands if c.idx == v), cands[0] if cands else None)
-                if t is None:
-                    continue
-                self.plans[owner] = [t]
-                self.say("%s 替 %s 的【%s】选目标 → %s（勾取成功就由它出手）"
-                         % (hooker.tag, owner.tag, spec.name, t.tag))
-            elif kind == "spread":
-                picked = [c for c in cands if isinstance(v, list) and c.idx in v]
-                if not picked:
-                    continue
-                self.plans[owner] = picked
+            # ★ 与 _hook_target_questions 用【同一份】候选（attack_cands）：
+            #   候选按勾取者算 —— 不含他、含原主人（v0.72）。
+            obj = self._cond_target(owner, hooker, kind, v)
+            tg = obj.players()
+            if not tg:
+                continue
+            self.plans[owner] = list(tg)
+            if kind == "spread":
                 self.say("%s 替 %s 的【%s】选目标 → 散连击 %d 人：%s"
-                         % (hooker.tag, owner.tag, spec.name, len(picked),
-                            "、".join(t.tag for t in picked)))
-            else:                                   # burst（连击发数分配）
-                by = {c.idx: c for c in cands}
-                seq, tg = [], []
-                for tidx, c in (v or []):
-                    t = by.get(tidx)
-                    if t is None or c <= 0:
-                        continue
-                    if t.idx not in [x.idx for x in seq]:
-                        seq.append(t)
-                    tg += [t] * c
-                if not tg and cands:
-                    tg = [cands[0]]
-                if not tg:
-                    continue
-                self.plans[owner] = tg
+                         % (hooker.tag, owner.tag, spec.name, len(tg),
+                            "、".join(t.tag for t in tg)))
+            elif kind == "burst":
                 self.say("%s 替 %s 的【%s】分配 %d 发 → %s"
                          % (hooker.tag, owner.tag, spec.name, len(tg),
-                            "、".join(t.tag for t in seq)))
+                            "、".join(t.tag for t, _n in obj.pairs())))
+            else:
+                self.say("%s 替 %s 的【%s】选目标 → %s（勾取成功就由它出手）"
+                         % (hooker.tag, owner.tag, spec.name, tg[0].tag))
 
     def _hollow_out(self, f, by):
         """【v0.72】被[勾取]的株 → 成[空]（原稿 p09"被夺走目标成[空]"）。
