@@ -320,10 +320,46 @@ function doUpdate(btn) {
     });
 }
 
+/* ---------- 【2026-12-19】连接地址：一个框写「地址」，上次连成功的自动回填 ----------
+   · 框的写法（parseAddr）：
+       `113.44.241.134:37085`  → host=113.44.241.134 port=37085（房主控制台复制的就是一整串）
+       `192.168.1.5`（或留空）  → port 默认 8080
+       `[2001:db8::1]:8080` / 裸 `2001:db8::1`（多个冒号）→ 当 host，端口默认 8080
+       也容错：中文冒号「：」、前面误带 http://、后面带斜杠
+   · 缓存落 .cache/options.json 的 connect 段（options.js），不用 localStorage：
+     桌面壳里 webui 多开时端口会变（8000→8001…），localStorage 按 origin 隔离就记不住；
+     options 存在服务端，浏览器 / 桌面壳 / 安卓壳打开都读同一份。
+   · 只在 /api/connect 返回 ok 之后才存 —— 手滑填错的不留。 */
+const CONNECT_NS = 'connect';
+
+function parseAddr(s) {
+  s = String(s == null ? '' : s).trim().replace(/：/g, ':');
+  s = s.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '').replace(/\/.*$/, '');
+  if (!s) return { host: '127.0.0.1', port: 8080 };
+  var m = s.match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (m) return { host: m[1], port: parseInt(m[2], 10) || 8080 };
+  var i = s.lastIndexOf(':');
+  // 恰好一个冒号 = host:port；没有冒号或多于一个（裸 IPv6）= 整串当 host
+  if (i >= 0 && s.indexOf(':') === i) {
+    var p = parseInt(s.slice(i + 1), 10);
+    return { host: (s.slice(0, i).trim() || '127.0.0.1'), port: p || 8080 };
+  }
+  return { host: s, port: 8080 };
+}
+function formatAddr(host, port) {
+  if (!host) return '';
+  var h = String(host);
+  return (h.indexOf(':') >= 0 ? '[' + h + ']' : h) + ':' + (parseInt(port, 10) || 8080);
+}
+
+(function initConnectAddr() {
+  const c = optGet(CONNECT_NS);
+  if (c && c.host) $('addr').value = formatAddr(c.host, c.port);
+})();
+
 $('btn-connect').onclick = () => {
-  const host = ($('ip').value || '').trim() || '127.0.0.1';
-  const port = parseInt($('port').value, 10) || 8080;
-  doConnect('/api/connect', { host: host, port: port });
+  const a = parseAddr($('addr').value);
+  doConnect('/api/connect', { host: a.host, port: a.port });
 };
 
 /* ---------- 【v0.76】玩家选项 ----------
@@ -522,7 +558,11 @@ function doConnect(url, body) {
   }).then(r => r.json()).then(d => {
     btns.forEach(b => { b.disabled = false; });
     if (!d.ok) $('conn-err').textContent = d.err || '连接失败';
-    else $('conn-err').textContent = '已连接，正在进入……';
+    else {
+      $('conn-err').textContent = '已连接，正在进入……';
+      // 【2026-12-19】连成了才记下地址（下次打开回填）
+      if (body && body.host) optSet(CONNECT_NS, { host: body.host, port: body.port });
+    }
     // ★ 连上之后再报一次名字：本机局是"先起 netserver 再连"，
     //   上面那一次发的时候连接还不存在（被静默忽略），这里补一发。
     if (d.ok && MY_NAME) postName(MY_NAME);

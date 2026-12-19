@@ -65,19 +65,24 @@
   </section>
 
   <!-- 【云服务模式】向云要号 + 自动建隧道，把本机的游戏端口搬到公网。
-       服务器地址存 localStorage（换服务器改一次即可）；密码【不保存】，每次手填。 -->
+       【2026-12-19】服务器地址和「记住密码」都走 options.js → .cache/options.json；
+       不勾「记住密码」时仍是每次手填、用完即清。 -->
   <section id="cloud" class="panel">
     <div class="panel-title">云服务模式（让别人从公网连进来）</div>
     <div class="host-grid">
       <label class="field">
         <span>云服务器地址</span>
-        <input id="c-server" type="text" placeholder="例如 121.36.111.233" inputmode="url">
+        <input id="c-server" type="text" placeholder="例如 113.44.241.134" inputmode="url">
       </label>
       <label class="field">
-        <span>SSH 密码（不保存）</span>
-        <input id="c-pass" type="password" placeholder="每次开房填一次" autocomplete="off">
+        <span>SSH 密码</span>
+        <input id="c-pass" type="password" placeholder="tunnel 用户的密码" autocomplete="off">
       </label>
     </div>
+    <label class="rulecheck" style="margin:-4px 0 10px">
+      <input type="checkbox" id="c-remember">
+      <span>记住密码（明文存本机 <code>.cache/options.json</code>，下次自动填出；共用电脑别勾）</span>
+    </label>
     <div class="row">
       <button id="c-start" class="btn primary">开云房</button>
       <button id="c-stop" class="btn danger" disabled>关闭云房</button>
@@ -87,7 +92,7 @@
     <div id="c-addr" class="saved"></div>
     <div class="tip" style="margin-top:6px">
       开房顺序：先在上面设好人数/端口并点「开局」，再点「开云房」。
-      服务器地址会记住，密码不会。关掉云房后号会立即归还。
+      服务器地址会记住；密码勾了「记住」才存（存在这台电脑上）。关掉云房后号会立即归还。
     </div>
   </section>
 

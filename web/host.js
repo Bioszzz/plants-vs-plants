@@ -387,12 +387,15 @@ function post(url, body) {
 }
 
 /* ---------- 【云服务模式】 ----------
-   服务器地址落 .cache/options.json（换云只改一次）；密码只留在输入框，不缓存。 */
+   【2026-12-19】服务器地址 + 密码都落 .cache/options.json（cloud 段）：
+     · 服务器地址：换云只改一次（一直如此）。
+     · 密码：勾了「记住密码」才存（明文，cloud.password）；控制台下次打开自动回填。
+       不勾则和以前一样每次手填、用完即清。
+     · 为什么存 options 而不是 localStorage：控制台多开时端口会顺移（8090→8091…），
+       localStorage 按 origin 隔离会各自为政；options 存在服务端，浏览器 / 桌面壳 / 安卓壳共用一份。
+     · tunnel 账号只能做 37080~37089 的远程转发、登不了 shell，泄露影响面就限于这 10 个房号。 */
 const CLOUD_NS = 'cloud';
 
-function loadCloudServer() {
-  return optGet(CLOUD_NS).server || '';
-}
 function applyCloud(st) {
   st = st || {};
   $('c-start').disabled = !!st.on;
@@ -405,18 +408,35 @@ function loadCloudStatus() {
   fetch('/api/cloud/status').then(r => r.json()).then(applyCloud).catch(() => {});
 }
 
-$('c-server').value = loadCloudServer();
+(function initCloudForm() {
+  const c = optGet(CLOUD_NS);
+  $('c-server').value = c.server || '';
+  if (c.password) {                        // 存过密码：回填（仍是圆点）+ 勾上「记住」
+    $('c-pass').value = c.password;
+    $('c-remember').checked = true;
+  }
+})();
 loadCloudStatus();
+
+$('c-remember').onchange = () => {
+  if (!$('c-remember').checked) {          // 取消勾选：立刻擦掉已存的那份
+    optSet(CLOUD_NS, { password: '' });
+    $('c-pass').value = '';
+  }
+};
 
 $('c-start').onclick = () => {
   const server = $('c-server').value.trim();
   const password = $('c-pass').value;
+  const remember = !!$('c-remember').checked;
   $('c-msg').textContent = '正在向云申请端口并建隧道……';
   $('c-start').disabled = true;
   post('/api/cloud/start', { server: server, password: password }).then(d => {
-    $('c-pass').value = '';              // 密码用完即清，不留在页面上
     if (d.ok) {
-      optSet(CLOUD_NS, { server: server });
+      // ★ 开成了才写：密码错 / 连不上时不要把错的那份存下来
+      optSet(CLOUD_NS, remember ? { server: server, password: password }
+                                : { server: server, password: '' });
+      if (!remember) $('c-pass').value = '';   // 不记住：用完即清，不留在页面上
       $('c-msg').textContent = '';
     } else {
       $('c-msg').textContent = d.err || '开云房失败';
