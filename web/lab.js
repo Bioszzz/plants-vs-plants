@@ -342,7 +342,10 @@ $('btn-start').onclick = () => {
   post('/api/lab/start', {
     total: s.total, bots: s.bots, start_seeds: s.seeds,
     game_port: s.port, rules: ruleValues(), names: s.names,
-    replay: s.replay, record: s.record
+    replay: s.replay, record: s.record,
+    // 【v0.85】桌面壳里（window.__PVP_SHELL__）：别让服务端去弹系统浏览器标签，
+    //   壳自己会轮询 /api/lab/seats 给每个座位开独立窗口（同安卓壳）。浏览器/安卓不受影响。
+    open_tabs: window.__PVP_SHELL__ === true ? false : undefined
   }).then(d => {
     // ★【v0.76】开局成功 → 用服务端的真实参数回填表单。
     //   续玩时人数/种子是录像说了算，不回填的话"再点一次开局"会按旧数字开网页，
@@ -359,7 +362,14 @@ $('btn-start').onclick = () => {
 };
 
 $('btn-stop').onclick = () => post('/api/lab/stop', {});
-$('btn-open').onclick = () => post('/api/lab/open', {});
+$('btn-open').onclick = () => {
+  // 【v0.85】桌面壳里：重新打开座位页 = 让壳把用户关掉的座位窗口再开出来，不弹系统浏览器
+  if (window.__PVP_SHELL__ === true) {
+    try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage('seats:reopen'); } catch (e) {}
+    return;
+  }
+  post('/api/lab/open', {});
+};
 
 /* 人数/电脑数一改就重建名字框（保留已填的值） */
 ['f-total', 'f-bots'].forEach(id => {

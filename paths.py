@@ -76,10 +76,20 @@ PORT_FILES = {
 
 
 def write_port(entry, port):
-    """服务端选定端口后落盘，供安卓壳读回（端口被占会自动后移，壳不能猜）。"""
+    """服务端选定端口后落盘，供安卓壳 / 桌面壳读回（端口被占会自动后移，壳不能猜）。
+
+    ★【2026-12-18】桌面壳里同一个入口可以多开（网页版 #1 / #2 各一个进程，同安卓 POC）。
+      一个入口一份 `port-<entry>.txt` 会被后起的实例覆盖 → 壳启动子进程时设环境变量
+      `PVP_PORT_TAG=<entry>-<序号>`，这里看到它就写到 `.cache/port-<tag>.txt`。
+      不设这个变量时（安卓壳、手动命令行、测试）文件名与以前一字不变。
+    """
     path = PORT_FILES.get(entry)
     if not path:
         return False
+    tag = "".join(ch for ch in (os.environ.get("PVP_PORT_TAG") or "").strip()
+                  if ch.isalnum() or ch in "-_")
+    if tag:
+        path = os.path.join(CACHE_DIR, "port-%s.txt" % tag)
     try:
         ensure_dirs()
         tmp = path + ".tmp"
