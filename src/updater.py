@@ -66,6 +66,95 @@ REQUIRED = ("engine.py", "plants_data.py", "main.py", "webui.py",
             "console_ui.py", "playtest.py", "updater.py",
             "web/index.html", "web/app.js", "VERSION")
 
+# 【v0.85.3】通用发布包描述文件（zip 顶层，跟 VERSION 同级）。
+#   新包可以带一份 release.json，说明自己的目录布局、入口、必备文件和
+#   升级后要从旧目录清理的残留文件；更新器按描述安装，不再写死“只有平铺布局”。
+#   旧包没有这个文件时仍按上面的 REQUIRED 平铺规则兜底 —— 这就是不破坏旧版的兼容层。
+#   ★ 描述文件来自下载包，只认白名单字段 + 安全相对路径，绝不执行里面的任何代码。
+DESCRIPTOR_NAME = "release.json"
+DESCRIPTOR_SCHEMA = 1
+
+
+def _safe_rel(value, what):
+    """校验并规范化包内相对路径；拒绝绝对路径、盘符、.. 越界和空路径。"""
+    if not isinstance(value, str):
+        raise BadPackage("%s 必须是字符串" % what)
+    p = value.strip().replace("\\", "/")
+    if not p:
+        raise BadPackage("%s 不能为空" % what)
+    if p.startswith("/") or re.match(r"^[A-Za-z]:", p):
+        raise BadPackage("%s 不能是绝对路径：%r" % (what, value))
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if not parts or any(x == ".." for x in parts):
+        raise BadPackage("%s 含有越界路径：%r" % (what, value))
+    return "/".join(parts)
+
+
+def _norm_descriptor(raw):
+    """校验 release.json 并返回规范化副本（只保留认识的安全字段）。"""
+    if not isinstance(raw, dict):
+        raise BadPackage("release.json 必须是 JSON 对象")
+    schema = raw.get("schema")
+    if isinstance(schema, bool) or not isinstance(schema, int) or schema != DESCRIPTOR_SCHEMA:
+        raise BadPackage("不支持的发布包格式 schema：%r（当前只认识 %d）"
+                         % (schema, DESCRIPTOR_SCHEMA))
+    layout = raw.get("layout")
+    if not isinstance(layout, str) or not re.match(r"^[A-Za-z0-9_.-]{1,40}$", layout):
+        raise BadPackage("release.json 的 layout 不合法：%r" % (layout,))
+    entry = _safe_rel(raw.get("entry"), "entry")
+    code_raw = raw.get("code_dir", "")
+    code_dir = "" if code_raw in ("", None) else _safe_rel(code_raw, "code_dir")
+
+    req_raw = raw.get("required")
+    if not isinstance(req_raw, list) or not req_raw:
+        raise BadPackage("release.json 缺少 required 列表")
+    required = []
+    for i, item in enumerate(req_raw):
+        p = _safe_rel(item, "required[%d]" % i)
+        if p in required:
+            raise BadPackage("release.json 的 required 有重复项：%s" % p)
+        required.append(p)
+    if "VERSION" not in required:
+        raise BadPackage("release.json 的 required 必须包含 VERSION")
+
+    cleanup_raw = raw.get("cleanup", [])
+    if cleanup_raw is None:
+        cleanup_raw = []
+    if not isinstance(cleanup_raw, list):
+        raise BadPackage("release.json 的 cleanup 必须是列表")
+    cleanup = []
+    for i, item in enumerate(cleanup_raw):
+        p = _safe_rel(item, "cleanup[%d]" % i)
+        if p in cleanup:
+            raise BadPackage("release.json 的 cleanup 有重复项：%s" % p)
+        if p in required:
+            raise BadPackage("cleanup 不能包含新包里的必备文件：%s" % p)
+        if p == "VERSION" or p in (".userdata", ".cache", ".git") \
+                or p.startswith((".userdata/", ".cache/", ".git/")):
+            raise BadPackage("cleanup 不能碰用户/版本/内部目录：%s" % p)
+        cleanup.append(p)
+    return {"schema": schema, "layout": layout, "entry": entry,
+            "code_dir": code_dir, "required": required, "cleanup": cleanup}
+
+
+def _read_descriptor_from_zip(zf, rels):
+    """读 zip 顶层的 release.json；没有返回 None（兼容旧包）。"""
+    hit = [n for n, r in rels if r == DESCRIPTOR_NAME]
+    if not hit:
+        return None
+    try:
+        info = zf.getinfo(hit[0])
+        if info.file_size > 64 * 1024:
+            raise BadPackage("release.json 太大了（上限 64 KB）")
+        with zf.open(info) as f:
+            raw = f.read().decode("utf-8")
+        data = json.loads(raw)
+    except BadPackage:
+        raise
+    except Exception as exc:                       # noqa: BLE001
+        raise BadPackage("release.json 读不出来：%s" % exc)
+    return _norm_descriptor(data)
+
 # 【2026-12-02】更新器的临时物进 .cache/。用相对 base 的写法，
 # 因为 install() 的 base 在测试里会被换成临时目录（沙箱），不能写死 paths 的绝对路径。
 BACKUP_DIR = os.path.join(".cache", "_backup")
@@ -268,10 +357,10 @@ class BadPackage(Exception):
     """zip 不合法 —— 里面不是本项目的可运行包。"""
 
 
-def inspect_zip(zip_path, expect_ver=""):
-    """校验 zip 结构，返回 (顶层目录名, [(zip 内路径, 相对路径), ...])。
+def inspect_package(zip_path, expect_ver=""):
+    """通用版校验：返回 (顶层目录名, [(zip 内路径, 相对路径), ...], 描述或 None)。
 
-    拒绝：绝对路径、`..`、盘符、空 zip、多个顶层目录、缺关键文件。
+    有 release.json 就按描述里的 required / entry 校验；没有则按旧 REQUIRED 平铺兜底。
     ★ 这一层就是防"zip slip"（`../../windows/system32/x`）和"下错包"。
     """
     try:
@@ -308,7 +397,13 @@ def inspect_zip(zip_path, expect_ver=""):
                 rels.append((n, rel))
 
         have = {r for _, r in rels}
-        missing = [f for f in REQUIRED if f not in have]
+        desc = _read_descriptor_from_zip(zf, rels)
+        if desc is None:
+            missing = [f for f in REQUIRED if f not in have]
+        else:
+            missing = [f for f in desc["required"] if f not in have]
+            if not missing and desc["entry"] not in have:
+                missing = ["release.json 指定的入口 %s" % desc["entry"]]
         if missing:
             raise BadPackage("包里缺这些关键文件：%s" % "、".join(missing))
 
@@ -321,6 +416,12 @@ def inspect_zip(zip_path, expect_ver=""):
             if got and ver_key(got) != ver_key(expect_ver):
                 raise BadPackage("包里的 VERSION 是 %r，和发行版 %r 对不上"
                                  % (got, expect_ver))
+    return top, rels, desc
+
+
+def inspect_zip(zip_path, expect_ver=""):
+    """兼容旧调用：返回 (顶层目录名, [(zip 内路径, 相对路径), ...])。"""
+    top, rels, _desc = inspect_package(zip_path, expect_ver)
     return top, rels
 
 
@@ -343,7 +444,7 @@ def extract_to(zip_path, dest_dir):
     return top
 
 
-def _smoke_compile(dir_path):
+def _smoke_compile(dir_path, desc=None):
     """没有第二个解释器时的替补：逐文件 compile + 关键文件齐全。
 
     ★ 为什么不能"同进程 import 一遍"：那会把新模块塞进 sys.modules，正在跑的
@@ -353,7 +454,21 @@ def _smoke_compile(dir_path):
     ★ 强度确实比真 import 弱（挡不住"缺依赖"），但 POC 里依赖只有标准库，
       而且 inspect_zip 已经查过 REQUIRED 清单 —— 缺文件在这里再查一次。
     """
-    missing = [n for n in REQUIRED if not os.path.isfile(os.path.join(dir_path, n))]
+    if desc is None:
+        dp = os.path.join(dir_path, DESCRIPTOR_NAME)
+        if os.path.isfile(dp):
+            try:
+                with open(dp, "rb") as fp:
+                    desc = _norm_descriptor(json.loads(fp.read().decode("utf-8")))
+            except BadPackage:
+                raise
+            except Exception as exc:               # noqa: BLE001
+                raise BadPackage("release.json 读不出来：%s" % exc)
+    required = desc["required"] if desc else REQUIRED
+    missing = []
+    for n in required:
+        if not os.path.isfile(os.path.join(dir_path, *n.split("/"))):
+            missing.append(n)
     if missing:
         raise BadPackage("解压后缺关键文件：%s" % ", ".join(missing))
     bad = []
@@ -397,7 +512,7 @@ def _real_interpreter():
     return exe
 
 
-def smoke_import(dir_path, timeout=90):
+def smoke_import(dir_path, timeout=90, desc=None):
     """把"包坏了"挡在覆盖之前：逐文件 compile，不执行下载包里的代码。
 
     ★ 更新包 authenticity 靠 HTTPS + 来源白名单，不能靠"先跑一下试试"。
@@ -405,7 +520,7 @@ def smoke_import(dir_path, timeout=90):
       现在只 compile 到字节码，语法错 / 缺关键文件照样拦下。
     ★ timeout 保留在签名里兼容旧调用；函数不再起子进程。
     """
-    _smoke_compile(dir_path)
+    _smoke_compile(dir_path, desc=desc)
 
 
 # ======================================================================
@@ -511,17 +626,23 @@ def _install_locked(binary, base, expect_ver, old_ver):
         f.write(binary)
 
     try:
-        top, rels = inspect_zip(zip_path, expect_ver)
+        top, rels, desc = inspect_package(zip_path, expect_ver)
         stage = os.path.join(tmp_root, "stage")
         extract_to(zip_path, stage)
-        smoke_import(os.path.join(stage, top))
+        smoke_import(os.path.join(stage, top), desc=desc)
 
         rel_list = [rel for _, rel in rels]
-        backup, n_backup = backup_files(base, rel_list, old_ver)
+        cleanup = list(desc["cleanup"]) if desc else []
+        backup_rels = list(rel_list)
+        for rel in cleanup:
+            if rel not in backup_rels:
+                backup_rels.append(rel)
+        backup, n_backup = backup_files(base, backup_rels, old_ver)
 
         # ④ 先全部落到 <目标>.pvpnew —— 正式目录此刻一个字节都没动
         staged = []
         replaced = []
+        removed = []
         try:
             for _name, rel in rels:
                 src = os.path.join(stage, top, *rel.split("/"))
@@ -540,6 +661,16 @@ def _install_locked(binary, base, expect_ver, old_ver):
             for tmp, dst in staged:
                 _put(tmp, dst)
                 replaced.append(dst)
+            # ⑥ 按包描述清理旧布局残留（已先备份；失败不影响新版本可用）
+            for rel in cleanup:
+                dst = os.path.join(base, *rel.split("/"))
+                if not os.path.isfile(dst):
+                    continue
+                try:
+                    os.remove(dst)
+                    removed.append(rel)
+                except OSError:
+                    pass
         except BaseException:
             for tmp, _dst in staged:
                 try:
@@ -549,7 +680,10 @@ def _install_locked(binary, base, expect_ver, old_ver):
             _rollback(base, backup, replaced)
             raise
         return {"backup": backup, "backup_files": n_backup,
-                "files": len(staged), "top": top}
+                "files": len(staged), "top": top,
+                "layout": desc["layout"] if desc else "flat",
+                "entry": desc["entry"] if desc else "webui.py",
+                "removed": removed}
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
         # 父目录空了就收掉（留着也不影响，但"更新完什么都不剩"更好排查）
@@ -706,10 +840,10 @@ def dry_run(binary, tag, base=None):
         p = os.path.join(tmp, "dry.zip")
         with open(p, "wb") as f:
             f.write(binary)
-        top, rels = inspect_zip(p, tag)
+        top, rels, desc = inspect_package(p, tag)
         stage = os.path.join(tmp, "stage")
         extract_to(p, stage)
-        smoke_import(os.path.join(stage, top))
+        smoke_import(os.path.join(stage, top), desc=desc)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

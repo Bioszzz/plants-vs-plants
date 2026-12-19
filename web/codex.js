@@ -232,8 +232,14 @@
         h += '<div class="cx-flavor">';
         h += '<div class="cx-flavor-main">「' + esc(FL[0]) + '」';
         if (FL.length > 1) {
-          h += '<span class="cx-flavor-more" id="cx-fl-more">还有 ' +
-               (FL.length - 1) + ' 句 ⌄</span>';
+          h += '<button type="button" class="cx-flavor-toggle" id="cx-fl-more"' +
+               ' aria-expanded="false" aria-label="展开其余 ' + (FL.length - 1) + ' 句风味"' +
+               ' title="展开其余 ' + (FL.length - 1) + ' 句">' +
+                 '<svg viewBox="0 0 12 12" aria-hidden="true">' +
+                   '<path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor"' +
+                   ' stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+                 '</svg>' +
+               '</button>';
         }
         h += '</div>';
         if (FL.length > 1) {
@@ -280,10 +286,10 @@
         var rest = $('cx-fl-rest');
         var more = $('cx-fl-more');
         if (!rest || !more) return;
-        rest.hidden = !rest.hidden;
-        more.textContent = rest.hidden
-          ? ('还有 ' + (flavorLines(t.flavor).length - 1) + ' 句 ⌄')
-          : '收起 ⌃';
+        var expanded = rest.hidden;
+        rest.hidden = !expanded;
+        more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        more.title = expanded ? '收起' : ('展开其余 ' + (flavorLines(t.flavor).length - 1) + ' 句');
       };
     }
   }
