@@ -56,7 +56,7 @@ from netserver import ConsoleBus, Room
 from plants_data import normalize_rules
 from webui import Bridge, Bus
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = paths.BASE_DIR
 WEB_DIR = os.path.join(BASE_DIR, "web")
 
 # Windows 控制台保险（与 netserver.py / webui.py 同一套）——

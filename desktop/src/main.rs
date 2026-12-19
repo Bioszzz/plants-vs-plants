@@ -267,7 +267,7 @@ fn find_root(cli: Option<PathBuf>) -> PathBuf {
             .map(|x| x.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
         for _ in 0..5 {
-            if p.join("webui.py").is_file() {
+            if p.join("webui.py").is_file() || p.join("src").join("webui.py").is_file() {
                 return p;
             }
             if !p.pop() {
@@ -358,8 +358,14 @@ fn spawn_entry_thread(req: u64, entry: Entry, seq: u32, root: PathBuf, proxy: Ev
         let _ = std::fs::remove_file(&port_file);
 
         let mut cmd = Command::new(&py);
+        let src_script = root.join("src").join(entry.script());
+        let script_arg = if src_script.is_file() {
+            format!("src/{}", entry.script())
+        } else {
+            entry.script().to_string()
+        };
         cmd.current_dir(&root)
-            .arg(entry.script())
+            .arg(&script_arg)
             .args(entry.script_args())
             .env("PVP_PORT_TAG", &tag)
             .stdin(Stdio::null())

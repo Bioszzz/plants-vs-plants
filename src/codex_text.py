@@ -58,7 +58,7 @@ import paths as _paths
 
 _HERE = _os.path.dirname(_os.path.abspath(__file__))
 # 发行源：跟着代码 / 包走。★ 它进打包清单、也进公开库 —— 是发行内容，不是草稿。
-SEED_PATH = _os.path.join(_HERE, "图鉴文案.json")
+SEED_PATH = _os.path.join(_paths.BASE_DIR, "图鉴文案.json")
 # ★★ APK 里的发行源叫这个 ASCII 名：**aapt2 打不进非 ASCII 文件名**
 #   （0.2.6 实测报 `图鉴文案.json: error: failed to open file.`）。
 #   所以 zip / 公开库里仍是 `图鉴文案.json`，只有 `assets/` 里那份改名，

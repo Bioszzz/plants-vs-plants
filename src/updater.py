@@ -47,7 +47,11 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_CODE_DIR = os.path.dirname(os.path.abspath(__file__))
+_PARENT = os.path.dirname(_CODE_DIR)
+# 与 paths.py 同一规则：公开仓库在 src/ 下时，项目根是上一级；发行 zip/私有库平铺根目录。
+BASE_DIR = (_PARENT if os.path.basename(_CODE_DIR) == "src"
+            and os.path.isdir(os.path.join(_PARENT, "web")) else _CODE_DIR)
 
 # 与 webui.py 里保持一致（两个公开仓库之一；GitHub 那个是私有的，匿名查不到）
 GITEE_REPO = "Bioszzz/plants-vs-plants"

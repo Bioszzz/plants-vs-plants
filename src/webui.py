@@ -89,7 +89,7 @@ if sys.platform == "win32":
         except Exception:
             pass
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = paths.BASE_DIR
 WEB_DIR = os.path.join(BASE_DIR, "web")
 
 # ---------- 【v0.19】版次与检查更新 ----------

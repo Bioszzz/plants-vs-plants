@@ -49,7 +49,7 @@ from replay import HybridController, ReplayError
 from plants_data import (DEFAULT_RULES, normalize_rules, describe_rules,
                          rule_options)
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = paths.BASE_DIR
 WEB_DIR = os.path.join(BASE_DIR, "web")   # 控制台页面和后端同仓库，直接复用 web/
 
 # Windows 控制台保险（v0.43 更正）—— ★ 只挂 errors="replace"，【绝不动 encoding】。

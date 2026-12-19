@@ -13,6 +13,10 @@
 
 ## 一、启动方式
 
+> 公开仓库为了首页清爽，把运行时代码放在 `src/` 下：克隆公开仓库后请把下面命令里的
+> `webui.py` / `netserver.py` 等写成 `src/webui.py` / `src/netserver.py`；
+> 下载发行 zip 解压后的目录没有 `src/` 这一层，按下面原命令即可。
+
 在解压目录下运行（Windows / Linux / Termux 通用）：
 
 ```bash
