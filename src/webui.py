@@ -90,6 +90,7 @@ if sys.platform == "win32":
             pass
 
 BASE_DIR = paths.BASE_DIR
+CODE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
 
 # ---------- 【v0.19】版次与检查更新 ----------
@@ -933,7 +934,7 @@ def start_local_game(bridge, total=2, bots=1, start_seeds=0, rules=None,
       · 加 --no-console：本机局已经有这个网页界面了，不该再占一个
         8090 端口起房主控制台 —— 那只会多一个空窗口让人困惑。
     """
-    script = os.path.join(BASE_DIR, "netserver.py")
+    script = os.path.join(CODE_DIR, "netserver.py")
     if not os.path.isfile(script):
         return False, "找不到 netserver.py"
     # 【v0.22】参数先折好、先校验，再动手杀旧局。
