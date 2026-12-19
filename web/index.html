@@ -123,12 +123,12 @@
     <datalist id="name-history"></datalist>
 
     <!-- 【2026-12-19】IP 和端口合成一个「服务器地址」框：整串粘贴房主发的
-         `IP:端口`（如 113.44.241.134:37085）即可；只写 IP → 端口默认 8080；
+         `地址:端口` 即可；只写 IP → 端口默认 8080；
          IPv6 写成 [地址]:端口（裸 IPv6 不带端口也认）。解析在 app.js 的 parseAddr()。 -->
     <label class="field">
       <span>服务器地址</span>
       <input id="addr" value="127.0.0.1:8080" spellcheck="false" autocomplete="off"
-             placeholder="例如 113.44.241.134:37085（只写 IP 则端口默认 8080）">
+             placeholder="例如 房主地址:端口（只写 IP 则端口默认 8080）">
     </label>
     <button id="btn-connect" class="btn primary wide">连接服务器</button>
 
@@ -151,7 +151,7 @@
 
     <p class="tip">
       局域网联机：房主运行 <code>python netserver.py</code>（自带房主控制台网页），<br>
-      其他人在上面填房主的地址（`IP:端口`，如 192.168.1.5:8080）再点「连接服务器」。<br>
+      其他人在上面填房主的地址（`地址:端口`，例如 `房主地址:8080`）再点「连接服务器」。<br>
       跨网（校园网 / 不同城市的宽带）要先组虚拟局域网 —— 见 README 的联机一节。
     </p>
 

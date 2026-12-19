@@ -7,7 +7,7 @@ wlan0 上的 172.x。这里改用「枚举全部非回环 IPv4 地址 + 标出�
 自己挑（默认 Wi-Fi/以太网优先，虚拟网卡单独标出来）。
 
 返回项格式：
-    {"ip": "172.20.10.3", "iface": "wlan0", "desc": "WLAN",
+    {"ip": "局域网地址", "iface": "wlan0", "desc": "WLAN",
      "kind": "wifi", "label": "Wi-Fi", "virtual": False}
 
 kind: wifi / lan / cell / vpn / hotspot / virtual / other
