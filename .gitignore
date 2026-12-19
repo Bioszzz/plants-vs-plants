@@ -7,3 +7,5 @@ names.json
 对局录像/
 dist/
 .vscode/
+desktop/target/
+desktop/*.WebView2/

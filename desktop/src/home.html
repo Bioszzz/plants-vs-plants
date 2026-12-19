@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="{{SKIN}}">
+<head>
+<meta charset="utf-8">
+<title>植物斗争 · 桌面版</title>
+<style>
+{{THEME_CSS}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  background:var(--bg);color:var(--text);
+  font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;padding:20px 28px 14px;overflow:auto;user-select:none;
+}
+.hero{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;
+  width:min(760px,100%);padding:0 2px}
+.head h1{margin:0;font-size:24px;font-weight:600;letter-spacing:4px;color:var(--text-strong)}
+.head p{margin:6px 0 0;color:var(--muted);font-size:12px;letter-spacing:.4px}
+.ver{font-size:11px;color:var(--muted);white-space:nowrap}
+.grid{display:flex;flex-direction:column;gap:10px;width:min(760px,100%)}
+.card{
+  position:relative;text-align:left;background:var(--card);border:1px solid var(--border);
+  border-radius:14px;padding:12px 14px;cursor:pointer;color:var(--text);font-family:inherit;
+  transition:border-color .12s,background .12s,transform .12s;
+  display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:12px;
+  box-shadow:0 2px 8px rgba(0,0,0,.16);
+}
+.card:hover{border-color:var(--accent);background:var(--panel)}
+.card:active{transform:translateY(1px)}
+.card .ic{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;
+  justify-content:center;background:var(--accent-bg);color:var(--accent-contrast);
+  font-size:17px;font-weight:700}
+.card .k{display:inline-block;font-size:11px;color:var(--accent);
+  border:1px solid var(--border-strong);border-radius:999px;padding:0 8px;margin-bottom:4px}
+.card h2{margin:2px 0 3px;font-size:16px;font-weight:650;letter-spacing:.5px}
+.card p{margin:0;font-size:12px;line-height:1.5;color:var(--muted)}
+.card .go{color:var(--muted);font-size:13px;white-space:nowrap}
+/* 启动中只压暗一点，不挡点击：点一次入口 = 新开一个实例（同安卓 POC），想多开就再点一次 */
+.card.busy{opacity:.55}
+#status{min-height:20px;font-size:12.5px;color:var(--muted);letter-spacing:.3px;text-align:center}
+#status.err{color:var(--danger)}
+footer{flex:none;font-size:11px;color:var(--muted);letter-spacing:.6px}
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="head">
+    <h1>植物斗争</h1>
+    <p>四大服务 · 点一张卡新开一个实例（同手机端）· 右上角 ⚙ 设置</p>
+  </div>
+  <span class="ver">{{GAME_VER}} · 桌面壳 {{SHELL_VER}}</span>
+</div>
+<div class="grid">
+  <button class="card" data-entry="webui">
+    <span class="ic">战</span>
+    <div><span class="k">单人 / 联机</span>
+    <h2>客户端</h2>
+    <p>填服务器 IP 加入别人的对局，或连本机房主。默认 8000 端口，被占自动后移。</p></div>
+    <span class="go">新开 →</span>
+  </button>
+  <button class="card" data-entry="host">
+    <span class="ic">房</span>
+    <div><span class="k">房主</span>
+    <h2>房主控制台</h2>
+    <p>配人数 / 电脑 / 种子 / 规则，点开局，然后全程观战。玩家用「客户端」连你这台机器的 IP。</p></div>
+    <span class="go">新开 →</span>
+  </button>
+  <button class="card" data-entry="lab">
+    <span class="ic">试</span>
+    <div><span class="k">多真人 · 演示</span>
+    <h2>多开试玩台</h2>
+    <p>一台电脑开多个真人座位。点「一键开局」后，每个座位会在这里追加一个标签页。</p></div>
+    <span class="go">新开 →</span>
+  </button>
+  <button class="card" data-entry="codex">
+    <span class="ic">鉴</span>
+    <div><span class="k">资料</span>
+    <h2>植物图鉴</h2>
+    <p>查每株植物的数值、规则和「风味」文案；风味可以直接在页面里编辑保存。</p></div>
+    <span class="go">新开 →</span>
+  </button>
+</div>
+<div id="status"></div>
+<footer>游戏 {{GAME_VER}} · 桌面壳 {{SHELL_VER}} · 外观主题与安卓壳共用 shell-ui/theme.css</footer>
+<!-- 交互逻辑在 src/shell.js（WebView2 的 NavigateToString 不执行内联 <script>） -->
+</body>
+</html>

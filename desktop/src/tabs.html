@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="{{SKIN}}">
+<head>
+<meta charset="utf-8">
+<title>tabs</title>
+<style>
+{{THEME_CSS}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{
+  background:var(--bg); color:var(--text);
+  font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+  user-select:none; font-size:12.5px;
+}
+#bar{
+  height:38px; display:flex; align-items:center; gap:8px;
+  padding-left:10px; border-bottom:1px solid var(--border);
+}
+.dot{
+  width:16px; height:16px; border-radius:5px; flex:none;
+  background:linear-gradient(135deg,var(--accent),var(--accent-bg));
+  box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.08);
+}
+#tabs{
+  flex:1; min-width:0; display:flex; align-items:center; gap:3px;
+  height:100%; overflow-x:auto; overflow-y:hidden;
+  scrollbar-width:none;
+}
+#tabs::-webkit-scrollbar{display:none}
+.tab,.homebtn{
+  flex:none; display:flex; align-items:center; gap:4px; max-width:200px;
+  height:27px; padding:0 5px 0 11px; border-radius:8px;
+  color:var(--muted); cursor:pointer; position:relative;
+  transition:background .1s,color .1s;
+}
+/* 固定「首页」标签（和安卓 POC 一致：首页固定第一项、关不掉） */
+.homebtn{
+  padding:0 11px; white-space:nowrap;
+  background:var(--panel); box-shadow:inset 0 0 0 1px var(--border);
+}
+.homebtn:hover,.tab:hover{background:var(--hover);color:var(--text)}
+.homebtn.on,.tab.on{background:var(--card);color:var(--text);box-shadow:inset 0 0 0 1px var(--border)}
+.homebtn.on{background:var(--accent-bg);color:var(--accent-contrast);box-shadow:inset 0 0 0 1px var(--accent)}
+.tab .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab .x{
+  width:17px; height:17px; flex:none; border-radius:5px;
+  display:inline-flex; align-items:center; justify-content:center;
+  color:var(--muted); visibility:hidden;
+}
+.tab:hover .x{visibility:visible}
+.tab.on .x{visibility:visible}
+.tab .x:hover{background:#c42b1c;color:#fff}
+#gear{
+  width:34px; height:27px; flex:none; border-radius:8px; border:1px solid var(--border);
+  background:var(--panel); color:var(--text); cursor:pointer; font-size:15px;
+  display:inline-flex; align-items:center; justify-content:center; padding:0;
+}
+#gear:hover{background:var(--hover); border-color:var(--accent)}
+#wbtns{display:flex; height:100%; flex:none}
+#wbtns button{
+  width:44px; height:100%; border:0; background:transparent; color:var(--muted);
+  display:inline-flex; align-items:center; justify-content:center;
+  cursor:pointer; padding:0;
+}
+#wbtns button:hover{background:rgba(255,255,255,.07);color:var(--text)}
+#wbtns button.close:hover{background:#c42b1c;color:#fff}
+#wbtns button:active{transform:translateY(1px)}
+</style>
+</head>
+<body>
+<div id="bar">
+  <span class="dot"></span>
+  <div id="tabs"></div>
+  <button id="gear" title="设置">⚙</button>
+  <div id="wbtns">
+    <button data-a="win:min" title="最小化"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5.5h10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    <button data-a="win:max" title="最大化 / 还原"><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".6" y=".6" width="8.8" height="8.8" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+    <button class="close" data-a="win:close" title="关闭"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+  </div>
+</div>
+<!-- 交互逻辑在 src/shell.js（WebView2 的 NavigateToString 不执行内联 <script>） -->
+</body>
+</html>
