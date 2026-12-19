@@ -46,8 +46,9 @@ import sys
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
+import httpguard
 import netserver                      # ConsoleBus / Room：服务端那一半直接复用
 import paths                          # 【2026-12-02】选项缓存落 .cache/options.json
 import webui                          # Bus / Bridge / Handler：客户端那一半直接复用
@@ -127,9 +128,11 @@ class Seat:
         #     于是座位上点「再来一局」永远得到"还没连过服务器"（用户 2026-11-04 报）。
         #   ★ 也不能退回去共用模块级 SESSION：一个进程 N 个座位，name 会互相覆盖。
         self.session = {"mode": None, "host": None, "port": None,
-                        "total": 2, "bots": 0, "start_seeds": 0, "rules": {}}
+                        "total": 2, "bots": 0, "start_seeds": 0, "rules": {},
+                        "token": None}
         self.bus = Bus()                # webui 的事件总线（缓存状态 + 回放）
         self.bridge = Bridge(self.bus)  # 真正的 TCP 客户端
+        self.bridge.session = self.session   # 【v0.86】hello 带回的 token 存这里
         self.httpd = None
         # 【v0.76】回退入口：开局时由 Lab 指向 room.request_undo。
         #   ★ 用"属性 + 闭包"而不是直接传函数：座位页的 HTTP 服务是【一次建好、
@@ -184,7 +187,7 @@ class Seat:
             "redo_ref": self._redo_request,   # 【v0.77.1】重做（同上）
             "replay_ref": self._replay_request,   # 【v0.76】导出录像（同上）
         })
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), cls)
+        self.httpd = httpguard.HttpServer(("127.0.0.1", self.port), cls)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def rename(self, name):
@@ -349,16 +352,16 @@ class Lab:
         # ★ 必须串行。并发连的话谁先被 accept 谁就是 1 号位，标签页和座位号
         #   就对不上了（"我点的是 1 号位，怎么成了 3 号"）。
         for s in seats:
-            ok, err = s.bridge.connect("127.0.0.1", game_port, retry=6.0)
+            ok, err = s.bridge.connect(
+                "127.0.0.1", game_port, retry=6.0, name=s.name,
+                token=s.session.get("token"), session=s.session)
             if not ok:
                 self.error = "座位 %d 连不上：%s" % (s.idx, err)
                 self.room.stop()          # 别留一个永远等人连接的房间
                 self._emit()
                 return False, self.error
-            # ★★ 名字必须在【人齐之前】报给服务端：Room 开局时会把名字快照一次
-            #    （player_names），晚到的名字本局不生效 —— 战报里就全是 player1/2/3。
-            #    这时连接刚建好，服务端的读线程一 accept 就能读到这条报到消息。
-            s.bridge.send_name(s.name)
+            # ★★【v0.86】名字随 join 在 connect 时发出（不再连上后另发）：
+            #   Room 开局前会等 join/name 事件，人齐快照后锁定名字。
             # 【v0.74.1】记下本座位"上一局怎么连的" → 页面上的「再来一局」会直接
             #   重连同一个 game_port（Room 打完一局不退出，见 webui v0.63）。
             #   mode="lab" 只影响"重连失败时那句提示"：让玩家回试玩台点「一键开局」。
@@ -460,10 +463,11 @@ class Lab:
         humans = max(1, int(self.room.total) - int(self.room.bots))
         for s in self.seats[:humans]:
             s.bridge.disconnect(notify=False)
-            ok, err = s.bridge.connect("127.0.0.1", port, retry=6.0)
+            ok, err = s.bridge.connect(
+                "127.0.0.1", port, retry=6.0, name=s.name,
+                token=s.session.get("token"), session=s.session)
             if not ok:
                 return False, "座位 %d 重连失败：%s" % (s.idx, err)
-            s.bridge.send_name(s.name)
             s.session.update({"mode": "lab", "host": "127.0.0.1", "port": port,
                               "name": s.name})
         return True, None
@@ -556,6 +560,8 @@ class LabHandler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        if not httpguard.guard(self):
+            return
         path = self.path.split("?")[0]
         if path in ("/", "/index.html", "/lab.html"):
             return self._file("lab.html")
@@ -618,12 +624,17 @@ class LabHandler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        if not httpguard.guard(self):
+            return
         path = self.path.split("?")[0]
         # 【v0.78】服务自退出：页面「退出试玩台」按钮打到这里。
         #   只停本实例；各座位的本地客户端由 main 的 finally 收尾（lab.stop / s.close）。
         if path == "/__exit":
             return self._exit_self()
-        body = self._read_json()
+        try:
+            body = httpguard.read_json(self)
+        except httpguard.BadRequest as e:
+            return self._json({"ok": False, "err": str(e)}, code=e.status)
 
         if path == "/api/options":
             ns = body.get("ns")
@@ -654,7 +665,7 @@ class LabHandler(BaseHTTPRequestHandler):
             want = str(body.get("replay") or "").strip()
             if want:
                 import replay as _replay
-                full, _note = _replay.resolve_path(want)
+                full, _note = _replay.resolve_path(want, safe=True)
                 if full is None:
                     return self._json({"ok": False, "err": _note, "status": self.lab.status()})
                 try:
@@ -690,15 +701,6 @@ class LabHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     # ---------- 工具 ----------
-    def _read_json(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if not n:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except ValueError:
-            return {}
-
     def _exit_self(self):
         """停自己：延时线程里 shutdown，再 server_close 放端口（进程不退时 OS 不回收）。"""
         server = self.server
@@ -714,11 +716,14 @@ class LabHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_later, daemon=True).start()
         return self._json({"ok": True})
 
-    def _json(self, obj):
+    def _json(self, obj, code=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if code >= 400:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(data)
 
@@ -829,7 +834,7 @@ def main(argv=None):
     lab = Lab()
     LabHandler.lab = lab
     try:
-        httpd = ThreadingHTTPServer(("127.0.0.1", port), LabHandler)
+        httpd = httpguard.HttpServer(("127.0.0.1", port), LabHandler)
     except OSError as e:
         print("配置页端口 %d 起不来：%s" % (port, e))
         return 1

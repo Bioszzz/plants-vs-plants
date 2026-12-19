@@ -236,13 +236,12 @@ function showConnect(msg) {
    免得把玩家自己改过的东西冲掉。真要看新东西，点进发布页。 */
 function initVersion() {
   fetch('/api/version').then(r => r.json()).then(v => {
-    $('ver-no').textContent = v.version || '未知';
-    const b = $('btn-update');
-    b.disabled = false;
-    b.onclick = () => checkUpdate(b);
+    const no = $('ver-no');
+    if (!no) return;
+    no.textContent = v.version || '未知';
     // 版本号后面附上提交号，方便对照源码（前 7 位就够认）
-    if (v.commit) b.title = '当前提交 ' + v.commit;
-  }).catch(() => { $('ver-no').textContent = '未知'; });
+    if (v.commit) no.title = '当前提交 ' + v.commit;
+  }).catch(() => { const no = $('ver-no'); if (no) no.textContent = '未知'; });
 }
 
 function checkUpdate(btn) {
@@ -297,7 +296,7 @@ function doUpdate(btn) {
   btn.disabled = true;
   btn.textContent = '更新中…（下载 + 校验）';
   const box = $('ver-msg');
-  fetch('/api/update-install', { method: 'POST', body: '{}' })
+  fetch('/api/update-install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     .then(r => r.json()).then(d => {
       if (!d.ok) {
         btn.disabled = false;
@@ -407,7 +406,7 @@ $('btn-disc').onclick = () => {
   busy = false;
   MODE = 'connect';
   MY_ALIVE = true;
-  fetch('/api/disconnect', { method: 'POST' });
+  fetch('/api/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
 };
 
 /* ---------- 【v0.76】回退：先问"退到哪一回合"，再发请求 ----------
@@ -489,7 +488,7 @@ $('btn-redo').onclick = () => {
   if (b.disabled) return;
   b.disabled = true;
   b.textContent = '↷ 重做中…';
-  fetch('/api/redo', { method: 'POST' })
+  fetch('/api/redo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     .then(r => r.json())
     .then(j => {
       if (!j.ok) addLog('（没能重做：' + (j.err || '未知原因') + '）');
@@ -507,7 +506,7 @@ $('btn-replay').onclick = () => {
   if (b.disabled) return;
   b.disabled = true;
   b.textContent = '⭳ 导出中…';
-  fetch('/api/replay-save', { method: 'POST' })
+  fetch('/api/replay-save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     .then(r => r.json())
     .then(j => {
       if (!j.ok) { addLog('（导出没成功：' + (j.err || '未知原因') + '）'); return; }
@@ -554,7 +553,8 @@ function doConnect(url, body) {
   fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    // 【v0.86】名字随连接请求一起给后端：服务端 join 握手需要连上那一刻就有名字
+    body: JSON.stringify(Object.assign({ name: MY_NAME }, body || {}))
   }).then(r => r.json()).then(d => {
     btns.forEach(b => { b.disabled = false; });
     if (!d.ok) $('conn-err').textContent = d.err || '连接失败';
@@ -791,7 +791,7 @@ function renderTags(marks) {
   box.innerHTML = '<div class="tags-title">人参果标记（累积满就爆发穿透伤害）</div>' +
     marks.map(m => {
       // 【v0.63】埋雷者写名字，不写 P1 —— 和场上其他人对得上号才看得出是谁埋的
-      const own = (m.owners || []).map(i => nameOf(i)).join('、');
+      const own = (m.owners || []).map(i => esc(nameOf(i))).join('、');
       let tail = own ? ' · 埋雷 ' + own : '';
       if (m.rounds_left !== null && m.rounds_left !== undefined) {
         tail += ' · 剩 ' + m.rounds_left + ' 回合';
@@ -1230,7 +1230,7 @@ function renderTarget(ev) {
     let cls = 'tcard';
     if (c.devour === false) cls += ' hard';   // 吞不动的压暗，但【仍可点】
     h += '<button class="' + cls + '" data-v="' + c.idx + '">' +
-      '<div class="t-name">' + (c.name_tag || c.name) + '</div>' +
+      '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + targetSub(c) + '</div></button>';
   });
   setDeck(h + '</div>');
@@ -1259,7 +1259,7 @@ function renderTargets(ev) {
   ev.cands.forEach(c => {
     const sel = all ? ' sel' : '';
     h += '<button class="tcard' + sel + '" data-v="' + c.idx + '">' +
-      '<div class="t-name">' + (c.name_tag || c.name) + '</div>' +
+      '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + targetSub(c) + '</div></button>';
   });
   h += '</div><div class="row" style="margin-top:10px">' +
@@ -1312,7 +1312,7 @@ function renderBurstSplit(ev) {
     '；点存活环上的目标 = +1 发）</span></div><div class="targets">';
   cands.forEach((c, i) => {
     h += '<div class="tcard burst" data-idx="' + c.idx + '">' +
-      '<div class="t-name">' + (c.name_tag || c.name) + '</div>' +
+      '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + targetSub(c) + '</div>' +
       '<div class="alloc">' +
       '<button class="mini" data-d="-">−</button>' +
@@ -1401,7 +1401,7 @@ function renderSeedHeir(ev) {
       '（防' + (c.fang === undefined ? '?' : c.fang) + '）' +
       ' · 现有种子 ' + (c.seeds === undefined ? '?' : c.seeds);
     h += '<div class="tcard burst" data-idx="' + c.idx + '">' +
-      '<div class="t-name">' + (c.name_tag || c.name) + '</div>' +
+      '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + sub + '</div>' +
       '<div class="alloc">' +
       '<button class="mini" data-d="-">−</button>' +
@@ -1476,7 +1476,7 @@ function renderRevive(ev) {
         (c.seeds === undefined ? '?' : c.seeds) + ' 颗种子 · 死于第 ' +
         (c.died_round === undefined ? '?' : c.died_round) + ' 回合';
       h += '<div class="tcard burst" data-idx="' + c.idx + '">' +
-        '<div class="t-name">' + (c.name_tag || c.name) + '</div>' +
+        '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
         '<div class="t-sub">' + sub + '</div>' +
         '<button class="btn" data-rev="' + c.idx + '">复活他</button></div>';
     });
@@ -1501,8 +1501,8 @@ function renderSplash(ev) {
   // 【v0.27】溅射声明：与"散连击"同一款多选，区别是【可以一个都不选】。
   //   "两侧是谁"由服务端算好（存活环上目标的 index 相邻者，且不含你自己）——
   //   前端只排版，不做任何规则判断。
-  const own = ev.plant || '溅射植物';
-  const who = (ev.target && (ev.target.name_tag || ev.target.name)) || '目标';
+  const own = esc(ev.plant || '溅射植物');
+  const who = esc((ev.target && (ev.target.name_tag || ev.target.name)) || '目标');
   const sides = ev.sides || [];
   const picked = [];
   const sideName = ['前一侧', '后一侧'];
@@ -1513,7 +1513,7 @@ function renderSplash(ev) {
   sides.forEach((c, n) => {
     h += '<button class="tcard" data-v="' + c.idx + '">' +
       '<div class="t-name">[' + (sideName[n] || ('第' + (n + 1) + '侧')) + '] ' +
-      (c.name_tag || c.name) + '</div>' +
+      esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + targetSub(c) + '</div></button>';
   });
   h += '</div><div class="row" style="margin-top:10px">' +
@@ -1680,7 +1680,7 @@ function showOver(ev) {
     MODE = 'connect';
     MY_ALIVE = true;
     busy = false;
-    fetch('/api/disconnect', { method: 'POST' });
+    fetch('/api/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     showConnect('');
   };
   addLog(ev.text || '游戏结束');
@@ -1739,7 +1739,7 @@ function renderCutTarget(ev) {
   h += '<div class="qtip">刀类 —— 选择要消除谁的植物</div><div class="targets">';
   ev.cands.forEach(c => {
     h += '<button class="tcard" data-v="' + c.idx + '">' +
-      '<div class="t-name">' + (c.name_tag || c.name) + '</div>' +
+      '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + targetSub(c) + '</div></button>';
   });
   // 【v0.44】"不切"是一个正当答案（释放刀类不代表一定要选目标，可能只想要防御）。
@@ -1765,9 +1765,9 @@ function renderCutMode(ev) {
   const same = ev.same || [];
   const own = ev.own || {};
   let h = qfrom(own) + qproxy(own) +
-    '<div class="qtip">连切 —— 要消除 ' + (tgt.name_tag || tgt.name || '?') +
-    ' 的【' + (tgt.plant || '?') + '】<br>场上同名卡共 ' + same.length + ' 株</div>' +
-    '<div class="qsub">' + same.map(s => (s.name_tag || s.name) + ' 的【' + s.plant + '】').join('、') +
+    '<div class="qtip">连切 —— 要消除 ' + esc(tgt.name_tag || tgt.name || '?') +
+    ' 的【' + esc(tgt.plant || '?') + '】<br>场上同名卡共 ' + same.length + ' 株</div>' +
+    '<div class="qsub">' + same.map(s => esc(s.name_tag || s.name) + ' 的【' + esc(s.plant) + '】').join('、') +
     '</div><div class="row" style="margin-top:10px">' +
     '<button class="btn" data-v="single">只切这一株</button>' +
     '<button class="btn primary" data-v="all">全切同名卡（连切）</button></div>';
@@ -1781,10 +1781,10 @@ function renderCutMode(ev) {
 }
 
 function renderCutHalf(ev) {
-  const names = (ev.targets || []).map(t => (t.name_tag || t.name) + ' 的【' + t.plant + '】').join('、');
+  const names = (ev.targets || []).map(t => esc(t.name_tag || t.name) + ' 的【' + esc(t.plant) + '】').join('、');
   const own = ev.own || {};
   let h = qfrom(own) + qproxy(own) +
-    '<div class="qtip">【' + (ev.plant || '刀叶类') + '】对 ' + names +
+    '<div class="qtip">【' + esc(ev.plant || '刀叶类') + '】对 ' + names +
     ' 要『切一半』还是『全切』？</div>' +
     '<div class="qsub">切一半 = 对方防御保留，但它的负面效果不再附加给你与你指定的人；' +
     '全切 = 对方直接成[空]。</div><div class="row" style="margin-top:10px">' +
@@ -1810,7 +1810,7 @@ function renderCutHelp(ev) {
     '<div class="grid">';
   cands.forEach(c => {
     h += '<button class="tcard" data-v="' + c.idx + '" data-on="0">' +
-      '<b>' + (c.name_tag || c.name) + '</b><span>生命' + c.hp + '｜' + c.plant +
+      '<b>' + esc(c.name_tag || c.name) + '</b><span>生命' + c.hp + '｜' + esc(c.plant) +
       '(防' + c.fang + ')</span></button>';
   });
   h += '</div><div class="row" style="margin-top:10px">' +
@@ -1875,7 +1875,7 @@ function renderAbsorb(ev) {
       '<div class="grid">';
     cands.forEach(c => {
       h += '<button class="tcard" data-v="' + c.idx + '">' +
-        '<b>' + (c.name_tag || c.name) + teamBadge(c.idx) + '</b>' +
+        '<b>' + esc(c.name_tag || c.name) + teamBadge(c.idx) + '</b>' +
         '<span>生命' + c.hp + '｜' + esc(c.plant) + '(防' + c.fang + ')</span></button>';
     });
     h += '</div><div class="row" style="margin-top:10px">' +
@@ -1921,7 +1921,7 @@ function renderAbsorb(ev) {
       (arr.length < need ? '（不足 ' + need + ' 株，凑不齐）' : '') + '</span></div>' +
       '<div class="grid">' +
       arr.map(c => '<button class="tcard" data-v="' + c.idx + '">' +
-        '<b>' + (c.name_tag || c.name) + teamBadge(c.idx) + '</b>' +
+        '<b>' + esc(c.name_tag || c.name) + teamBadge(c.idx) + '</b>' +
         '<span>生命' + c.hp + '｜' + esc(c.plant) + '(防' + c.fang + ')</span></button>').join('') +
       '</div></div>';
   });
@@ -2003,7 +2003,7 @@ function renderFlash(ev) {
   let h = qfrom(own) +
     (proxy ? '<div class="qsub devour-hint">★ ' + esc(proxy) + '</div>' : '') +
     '<div class="qtip">对 ' +
-    (tgt.name_tag || tgt.name || '目标') +
+    esc(tgt.name_tag || tgt.name || '目标') +
     ' 造成伤害后 → 闪电链向哪一侧弹出？<span class="qsub">（两边之一，可都不弹）</span></div>';
   if (!sides.length) {
     h += '<div class="qsub">（场上没有可弹的两侧目标 —— 这一发不会有闪电链）</div>';
@@ -2012,7 +2012,7 @@ function renderFlash(ev) {
     sides.forEach((c, n) => {
       h += '<button class="tcard" data-v="' + c.idx + '">' +
         '<div class="t-name">[' + (sideName[n] || ('第' + (n + 1) + '侧')) + '] ' +
-        (c.name_tag || c.name) + '</div>' +
+        esc(c.name_tag || c.name) + '</div>' +
         '<div class="t-sub">' + targetSub(c) + '</div></button>';
     });
     h += '</div>';
@@ -2053,7 +2053,7 @@ function renderCatSplit(ev) {
    { c: R, side: 'right', label: '右' }].forEach(x => {
     h += '<div class="tcard burst cat" data-side="' + x.side + '">' +
       '<div class="t-name">' + x.label + '：' +
-      (x.c.name_tag || x.c.name || '?') + '</div>' +
+      esc(x.c.name_tag || x.c.name || '?') + '</div>' +
       '<div class="t-sub">' + targetSub(x.c) + '</div>' +
       '<div class="alloc">' +
       '<button class="mini" data-cat="-" data-side="' + x.side + '">−</button>' +
@@ -2139,7 +2139,7 @@ function renderFriend(ev) {
   h += '<div class="qtip">队友连接 —— 选择要连接谁</div><div class="targets">';
   cands.forEach(c => {
     h += '<button class="tcard" data-v="' + c.idx + '" data-grp="tg">' +
-      '<div class="t-name">' + (c.name_tag || c.name) +
+      '<div class="t-name">' + esc(c.name_tag || c.name) +
       (c.ally ? '<span class="ok">（已是队友）</span>' : '') + '</div>' +
       '<div class="t-sub">' + targetSub(c, true) +
       (c.merge ? '<span class="no">⚠连上必触发[反馈逻辑]（自身成[空]，得 ' +
@@ -2156,8 +2156,8 @@ function renderFriend(ev) {
       '—— 若它生效，连接偏移到哪一株</div><div class="targets">';
     gates.forEach(g => {
       h += '<button class="tcard" data-v="' + g.idx + '" data-grp="gt">' +
-        '<div class="t-name">' + (g.name_tag || g.idx) + '</div>' +
-        '<div class="t-sub">' + (g.plant || '猪笼草') + '</div></button>';
+        '<div class="t-name">' + esc(g.name_tag || g.idx) + '</div>' +
+        '<div class="t-sub">' + esc(g.plant || '猪笼草') + '</div></button>';
     });
     h += '</div>';
   }

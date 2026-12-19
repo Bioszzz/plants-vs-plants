@@ -44,11 +44,14 @@ def main():
         while True:
             try:
                 m = reader.recv()
-            except OSError:
+            except (OSError, ValueError):
                 m = None
             if m is None:
                 q.put({"type": "conn_lost"})
                 return
+            # 没带 type 的消息无法处理，按无关消息丢掉（别让主线程 KeyError）
+            if not isinstance(m.get("type"), str):
+                continue
             q.put(m)
 
     threading.Thread(target=read_loop, daemon=True).start()

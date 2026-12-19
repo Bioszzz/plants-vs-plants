@@ -603,7 +603,7 @@ class Player:
         #     出牌时就付掉了，改不了账，只能从下一回合起加重消耗。
         #     引擎在【回合最初】把 _next 并进 active（见 phase_prep），
         #     于是"第 R 回合附加 → 第 R+1 回合起生效"这条规则落在两个字段上。
-        # ★★【v0.45「丝瓜万岁」】层数改成【按来源记账】：{来源玩家idx: 层数}。
+        # ★★【v0.45「丝瓜掌控者」】层数改成【按来源记账】：{来源玩家idx: 层数}。
         #   规则（用户 2026-10-15）："每个[倍耗]效果指明来源对象（哪怕超过六倍也记录），
         #   当丝瓜释放者和他人成为队友后，如果他人身上存在来源于丝瓜释放者的
         #   倍耗效果，则可以消除。[鱼腥味]同理"。
@@ -665,7 +665,7 @@ class Player:
 
     # ★ 下面四个 setter 是【兼容口】：老代码/测试/工具会直接写
     #   `p.mult = 3`（那时它还是普通字段）。现在归到"无来源"那一格（src=0）——
-    #   总数读法不变，而"丝瓜万岁"只认【真实玩家 idx】的来源，不会误伤这一格。
+    #   总数读法不变，而"丝瓜掌控者"只认【真实玩家 idx】的来源，不会误伤这一格。
     @fishy.setter
     def fishy(self, n):
         self.fishy_by = {0: n} if n else {}
@@ -821,7 +821,7 @@ class Teams:
         ★ 为什么是整体重置、而不是"拆掉某几条边"：并查集只记"谁和谁同队"，
           不记"这条边是哪次连接连的"，单拆一条在结构上就做不到；
           而卡面要的恰恰是【场上所有】双锁一起消除 —— 全清 = 重建。
-        ★ 只动 _parent，其余状态（丝瓜万岁那本"来源账"）不动：它记的是
+        ★ 只动 _parent，其余状态（丝瓜掌控者那本"来源账"）不动：它记的是
           "某层是从谁那来的"，与"此刻是不是队友"无关，下次 connect 照样能清。
         """
         for i in list(self._parent):
@@ -1494,7 +1494,7 @@ class Game:
         """把 a、b 连成队友。返回 True = 这次真的合并了两支原本不同的队伍。
 
         ★★ 这是【全项目唯一的连链入口】（照 Ring.remove 那条老规矩）——
-          "丝瓜万岁"的当场清账挂在这里，谁连的都会走到，不会漏。
+          "丝瓜掌控者"的当场清账挂在这里，谁连的都会走到，不会漏。
         """
         if not self.teams.union(a.idx, b.idx):
             return False
@@ -1502,7 +1502,7 @@ class Game:
         return True
 
     def _sweep_ally_loads(self, a, b):
-        """【v0.45 · 丝瓜万岁】结成队友的【当场】清掉"来源已是队友"的倍耗/鱼腥味。
+        """【v0.45 · 丝瓜掌控者】结成队友的【当场】清掉"来源已是队友"的倍耗/鱼腥味。
 
         规则（用户 2026-10-15 原话）："当丝瓜释放者和他人成为队友后，如果他人
         身上存在来源于丝瓜释放者的倍耗效果，则可以消除。[鱼腥味]同理"；
@@ -1533,7 +1533,7 @@ class Game:
                     cleared.append("%s 身上来自 %s 的 %d 层【%s】"
                                    % (x.tag, self.players[src - 1].tag, n, label))
         if cleared:
-            self.say("  ※【丝瓜万岁】%s 与 %s 结成队友 → 当场清除：%s"
+            self.say("  ※【丝瓜掌控者】%s 与 %s 结成队友 → 当场清除：%s"
                      % (a.tag, b.tag, "；".join(cleared)))
 
     # ---------- 【v0.48】死亡时的种子瓜分（原稿 [瓜分]） ----------
@@ -1855,7 +1855,7 @@ class Game:
 
         ★ 三件事的顺序写死：
           ① 复原血量与种子（快照）→ ② 清快照 → ③ 连链。
-          连链放最后，是因为 `connect` 会触发【丝瓜万岁】的当场清账
+          连链放最后，是因为 `connect` 会触发【丝瓜掌控者】的当场清账
           （按"现在谁是谁的队友"扫层），先把人救活、再让清账看到完整的一队。
         ★ 状态都改完再 `_sync_ring()`（在调用方统一做一次）：
           存活环按 `self.players` 的编号顺序重建 → 复活者【位置不变】。
@@ -2220,7 +2220,7 @@ class Game:
         #     还没进 phase_choose，正好赶在"这一次要付的钱"之前。
         for p in self.players:
             # 【v0.45】层数按来源入账：待入账那本账并进"生效中"那本账
-            #   （来源 idx 保留 —— 丝瓜万岁要按来源消除，见 _sweep_ally_loads）。
+            #   （来源 idx 保留 —— 丝瓜掌控者要按来源消除，见 _sweep_ally_loads）。
             gain = p.fishy_next
             if gain:
                 for src, k in p.fishy_next_by.items():
@@ -3417,6 +3417,9 @@ class Game:
             elif isinstance(t, bool) or not isinstance(t, int) or t not in cand_idx:
                 return False
             g = v.get("gate")
+            # 【2026-12-19】gate 也来自网络：list/dict 查 set 会抛 TypeError。
+            if g is not None and (isinstance(g, bool) or not isinstance(g, int)):
+                return False
             if gate_idx:
                 if len(gate_idx) > 1 and g not in gate_idx:
                     return False
@@ -5996,7 +5999,7 @@ class Game:
                                  % (p.tag, spec.name, other.tag, spec.fishy_gain,
                                     spec.fishy_gain))
                     if skipped:
-                        self.say("  ※【丝瓜万岁】%s 是 %s 的队友 → 不吃【鱼腥味】"
+                        self.say("  ※【丝瓜掌控者】%s 是 %s 的队友 → 不吃【鱼腥味】"
                                  % ("、".join(o.tag for o in skipped), p.tag))
                     if skip:
                         self.say("  ※ 被『切一半』保住的人不吃这一层：%s"
@@ -6015,7 +6018,7 @@ class Game:
                                  "（下一回合起：最低消耗 = 基础消耗 ×2/层）"
                                  % (p.tag, spec.name, other.tag, spec.mult_gain))
                     if skipped:
-                        self.say("  ※【丝瓜万岁】%s 是 %s 的队友 → 不吃【倍耗】"
+                        self.say("  ※【丝瓜掌控者】%s 是 %s 的队友 → 不吃【倍耗】"
                                  % ("、".join(o.tag for o in skipped), p.tag))
                     if skip:
                         self.say("  ※ 被『切一半』保住的人不吃这一层：%s"
@@ -7785,10 +7788,13 @@ class Game:
                                              len(cands))
 
         def ok(v):
-            if not isinstance(v, list) or len(set(v)) != len(v):
+            # 【2026-12-19】先验"这是 int 列表"再 set()：网络答案里塞 [{}] 时
+            #   set(v) 会抛 TypeError，把整局带崩（校验只该返回 False）。
+            if not isinstance(v, list):
                 return False
-            if not all(isinstance(x, int) and not isinstance(x, bool) and x in idxs
-                       for x in v):
+            if not all(isinstance(x, int) and not isinstance(x, bool) for x in v):
+                return False
+            if len(set(v)) != len(v) or not all(x in idxs for x in v):
                 return False
             if group:
                 # 【v0.77.1 修】任意多个，**包括 0 个** —— 群攻题面上「空目标」是正当答案：

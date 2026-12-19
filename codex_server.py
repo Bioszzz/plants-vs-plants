@@ -33,9 +33,10 @@ import sys
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import codex_text
+import httpguard
 import webui
 
 # 【v0.76】编辑后端是【可选模块】：文件不在就只有只读图鉴。
@@ -65,6 +66,8 @@ class CodexHandler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        if not httpguard.guard(self):
+            return
         path = self.path.split("?")[0]
         # 根路径就是图鉴本身：独立服务没有"首页"和"图鉴页"之分
         if path in ("/", "/index.html", "/codex.html", "/codex"):
@@ -101,6 +104,8 @@ class CodexHandler(BaseHTTPRequestHandler):
         return self.send_error(404)
 
     def do_POST(self):
+        if not httpguard.guard(self):
+            return
         path = self.path.split("?")[0]
         # 【v0.78】关闭图鉴。★ 放在 codex_edit 判断【之前】——
         #   没有编辑后端的包（老快照）也得有退路，页面照样能关。
@@ -110,7 +115,10 @@ class CodexHandler(BaseHTTPRequestHandler):
         # 【v0.83.1】codex_edit 进包了，所以玩家也有；没有它的老包仍是 405，一字不差。
         if codex_edit is None:
             return self.send_error(405)
-        body = self._read_json()
+        try:
+            body = httpguard.read_json(self)
+        except httpguard.BadRequest as e:
+            return self._json({"ok": False, "err": str(e)}, code=e.status)
 
         if path == "/api/codex-edit/save":
             ok, err = codex_edit.save(body.get("key"),
@@ -151,24 +159,15 @@ class CodexHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_later, daemon=True).start()
         return self._json({"ok": True})
 
-    def _read_json(self):
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-        except (TypeError, ValueError):
-            n = 0
-        if not n:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return {}
-
     # ---------- 输出 ----------
-    def _json(self, obj):
+    def _json(self, obj, code=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if code >= 400:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(data)
 
@@ -212,8 +211,7 @@ def bind_server(port):
     last = None
     for p in range(port, port + PORT_TRY_MAX):
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", p), CodexHandler)
-            httpd.daemon_threads = True
+            httpd = httpguard.HttpServer(("127.0.0.1", p), CodexHandler)
             # 用 server_port 而不是 p：--port 0 时由系统分配，p 还是 0
             return httpd, httpd.server_port
         except OSError as exc:

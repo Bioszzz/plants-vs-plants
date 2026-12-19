@@ -58,8 +58,9 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
+import httpguard
 import netproto
 import paths
 import updater
@@ -227,7 +228,7 @@ def write_names(player, recent=None):
 #   mode="local"  → 按 total/bots/start_seeds 重新起一个本机 netserver 再连；
 #   mode="remote" → 重连同一个 host:port（能不能成，取决于房主有没有重开服务端）。
 SESSION = {"mode": None, "host": None, "port": None,
-           "total": 2, "bots": 1, "start_seeds": 0, "rules": {}}
+           "total": 2, "bots": 1, "start_seeds": 0, "rules": {}, "token": None}
 
 
 def _no_prefix(no):
@@ -690,6 +691,11 @@ class Bridge:
         self.port = None
         self.idx = None
         self.total = None
+        # 【v0.86】重连令牌 / 名字：连上时用 join 一起报到；hello 带回座位令牌。
+        #   token 放在本连接对象上，断线重连 / 再来一局仍保留（房间服务端内存有效）。
+        self.name = ""
+        self.token = None
+        self.session = None
         # 【v0.76】玩家选项（浏览器那边勾的，连接后随时可改）。
         #   friendly = 服务器友好（自己算战报）；record = 自动录像（另存一份）。
         self.prefs = {"friendly": False, "record": False}
@@ -704,8 +710,17 @@ class Bridge:
                     "idx": self.idx, "total": self.total}
 
     # ---------- 连接 ----------
-    def connect(self, host, port, retry=0.0):
-        """连远端。retry 秒内反复重试 —— 本机开一局时服务端要一点时间才 listen。"""
+    def connect(self, host, port, retry=0.0, name=None, token=None, session=None):
+        """连远端。retry 秒内反复重试 —— 本机开一局时服务端要一点时间才 listen。
+
+        【v0.86】连上立刻发 join（name + 重连 token，再补一条老式 name 给旧服务端）；
+        token=None 表示沿用上次的，传空串则清掉（新开本机局用）。"""
+        if name is not None:
+            self.name = str(name).strip()[:16]
+        if token is not None:
+            self.token = str(token).strip() or None
+        if session is not None:
+            self.session = session
         self.disconnect(notify=False)
         deadline = time.time() + max(0.0, retry)
         while True:
@@ -728,6 +743,13 @@ class Bridge:
         threading.Thread(target=self._read_loop,
                          args=(sock, netproto.Reader(sock), cid),
                          daemon=True).start()
+        # 【v0.86】报到消息要赶在服务端快照座位之前到：连上就发（名字未知时先不发，
+        #   等 /api/names 或 send_name 补发，别用空名字让服务端立刻放行）。
+        if self.name or self.token:
+            try:
+                self._send_join(sock)
+            except OSError:
+                pass
         # 【v0.76】重连之后把玩家选项再报一次 —— 服务端那边是全新的一条连接，
         #   不记得上一局勾了什么。不补这一下，断线重连就悄悄退回"什么都不要"。
         if self.prefs["friendly"] or self.prefs["record"]:
@@ -774,10 +796,17 @@ class Bridge:
             if m is None:
                 break
             if isinstance(m, dict) and m.get("type") == "hello":
+                tok = m.get("token")
+                ses = None
                 with self._lock:
                     if cid == self._conn_id:
                         self.idx = m.get("idx")
                         self.total = m.get("total")
+                        if isinstance(tok, str) and tok:
+                            self.token = tok
+                            ses = self.session
+                if isinstance(ses, dict) and isinstance(tok, str) and tok:
+                    ses["token"] = tok
             # 【v0.76】影子引擎的两类消息：只喂本地重算，不往浏览器推
             #   （浏览器不认识它们，推过去只是白占 SSE 带宽）。
             if isinstance(m, dict):
@@ -809,15 +838,24 @@ class Bridge:
                            "text": "与服务端的连接已断开"})
 
     # ---------- 浏览器 → 服务端 ----------
+    def _send_join(self, sock):
+        """发 join（新协议）+ name（老服务端只认 name）。"""
+        netproto.send_msg(sock, {"type": "join", "value": self.name,
+                                 "token": self.token or ""})
+        if self.name:
+            netproto.send_msg(sock, {"type": "name", "value": self.name})
+
     def send_name(self, name):
         """【v0.35】把玩家名报给服务端（报到消息，不是决策）。
-        ★ 没连接就当没发生：名字纯显示用，不该因为"还没连上"报错打扰玩家。"""
+        【v0.86】没连上也先记在 Bridge 里 —— 下次 connect 会随 join 一起发，
+        不再依赖前端抢在连接前把名字送到。"""
+        self.name = str(name or "").strip()[:16]
         with self._lock:
             sock = self._sock
         if sock is None:
             return False, "尚未连接服务器"
         try:
-            netproto.send_msg(sock, {"type": "name", "value": name})
+            self._send_join(sock)
         except OSError as e:
             return False, "发送失败：%s" % e
         return True, None
@@ -931,13 +969,15 @@ def start_local_game(bridge, total=2, bots=1, start_seeds=0, rules=None,
     extra = (" " + " ".join(rule_args)) if rule_args else ""
     print("本机服务端已启动：netserver.py %d %d %d %d --no-console%s（pid=%d，端口 %d）"
           % (total, bots, port, start_seeds, extra, proc.pid, port))
-    ok, err = bridge.connect("127.0.0.1", port, retry=8.0)
+    # 【v0.74.1】session 可由调用方传入（试玩台一个进程 N 个座位，各记各的）。
+    ses = SESSION if session is None else session
+    ok, err = bridge.connect("127.0.0.1", port, retry=8.0,
+                             name=ses.get("name") or bridge.name,
+                             token="", session=ses)
     if not ok:
         kill_local_game()
         return False, err
     # 记下来，供「再来一局」复用（成功之后才记，免得记下一个连不上的参数）
-    # 【v0.74.1】session 可由调用方传入（试玩台一个进程 N 个座位，各记各的）。
-    ses = SESSION if session is None else session
     ses.update({"mode": "local", "host": "127.0.0.1", "port": port,
                 "total": total, "bots": bots, "start_seeds": start_seeds,
                 "rules": dict(rules) if isinstance(rules, dict) else {}})
@@ -976,13 +1016,14 @@ def rematch(bridge, session=None):
         host, port = ses.get("host"), ses.get("port")
         if not host or not port:
             return False, "不知道上一局连的是哪台服务器，请在下面手动填地址重连。"
-        ok, err = bridge.connect(host, port, retry=2.5)
+        ok, err = bridge.connect(host, port, retry=2.5,
+                                 name=ses.get("name") or bridge.name,
+                                 token=ses.get("token"), session=ses)
         if ok:
             # 【v0.63】重连之后把名字再报一次：服务端据此把座位复原成上一局的
             #   号位（不然"谁先点再来一局谁就是 1 号位"，名字会跟座位错位）。
-            nm = ses.get("name")
-            if nm:
-                bridge.send_name(nm)
+            # 【v0.86】身份改用 token：connect 里已经随 join 发过 name+token，
+            #   不需要再单独补发一次 name。
             return True, None
         if mode == "local":
             # 本机服务端真的没了（手动关了 / 崩了）→ 用同样的参数重起一个
@@ -1080,6 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        if not httpguard.guard(self):
+            return
         path = self.path.split("?")[0]
         if path in ("/", "/index.html"):
             return self._file("index.html")
@@ -1150,13 +1193,19 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        # 【2026-12-19】先过同源/JSON 守卫，再读请求体（见 httpguard.py）
+        if not httpguard.guard(self):
+            return
         path = self.path.split("?")[0]
         # 【v0.78】服务自退出：页面上「退出客户端」按钮打到这里。
         #   ★ 只停自己这一个实例（本线程的 httpd），不碰进程 ——
         #     安卓 POC 里一个进程跑多个服务，杀进程会把别的实例一起带走。
         if path == "/__exit":
             return self._exit_self()
-        body = self._read_json()
+        try:
+            body = httpguard.read_json(self)
+        except httpguard.BadRequest as e:
+            return self._json({"ok": False, "err": str(e)}, code=e.status)
 
         if path == "/api/options":
             ns = body.get("ns")
@@ -1186,11 +1235,24 @@ class Handler(BaseHTTPRequestHandler):
                 port = int(body.get("port") or 8080)
             except (TypeError, ValueError):
                 return self._json({"ok": False, "err": "端口必须是数字"})
-            ok, err = self.bridge.connect(host, port)
+            # 【2026-12-19】允许 localhost 或任意 IP 字面量（含云房公网服务器），
+            # 拒绝域名 / 链路本地 / 云元数据 / 保留段
+            if not httpguard.connect_host_ok(host) or not 1 <= port <= 65535:
+                return self._json({"ok": False,
+                                   "err": "只能连接 localhost 或 IP 地址，端口 1-65535"})
+            ses = self._session()
+            nm = body.get("name")
+            if isinstance(nm, str) and nm.strip():
+                ses["name"] = nm.strip()[:16]
+            ok, err = self.bridge.connect(
+                host, port, name=ses.get("name"), token=ses.get("token"),
+                session=ses)
             if ok:
                 # 记下来给「再来一局」用（重连同一个地址）
                 # 【v0.74.1】写到"本页那份 session"（试玩台每座位一份）
-                self._session().update({"mode": "remote", "host": host, "port": port})
+                ses.update({"mode": "remote", "host": host, "port": port})
+                # token 等 hello 回来由 Bridge 写进 session；换服/换房时旧令牌
+                # 服务端不认，会原样发一个新的回来覆盖。
             return self._json({"ok": ok, "err": err})
 
         # 【v0.76】回退到本回合开始。★ 只有这个是 POST（它会真的改变对局）；
@@ -1321,15 +1383,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     # ---------- 工具 ----------
-    def _read_json(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if not n:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except ValueError:
-            return {}
-
     def _exit_self(self):
         """停自己：延时到另一个线程里 shutdown（在请求线程直接调会自锁）。
 
@@ -1350,11 +1403,15 @@ class Handler(BaseHTTPRequestHandler):
         threading.Thread(target=_later, daemon=True).start()
         return self._json({"ok": True})
 
-    def _json(self, obj):
+    def _json(self, obj, code=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if code >= 400:
+            # 拒绝时可能还有没读走的请求体：关连接，别让长连接把它当下一个请求
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(data)
 
@@ -1481,13 +1538,13 @@ def main(argv=None):
     Handler.bridge = bridge
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = httpguard.HttpServer(("127.0.0.1", port), Handler)
     except OSError as e:
         print("本地页面端口 %d 起不来：%s" % (port, e))
         return
 
     url = "http://127.0.0.1:%d/" % port
-    print("《植物斗争》网页版客户端已启动：%s" % url)
+    print("《植物斗争》客户端已启动：%s" % url)
     print("  · 在页面上填服务器 IP 后点「连接」；或点「本机开一局（你 vs 电脑）」。")
     print("  · 本进程只负责界面与转发，规则和结算都在服务端（netserver.py / engine.py）。")
     print("  · 想看植物图鉴：另外跑 `python codex_server.py`（双击 图鉴.bat / sh 图鉴.sh），")

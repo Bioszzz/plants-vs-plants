@@ -432,3 +432,10 @@
   .cx-diff-btns .btn { flex: 1 1 auto; }
   .cx-diff-btns .cx-edit-msg { flex-basis: 100%; }
 }
+
+/* ★ 0.2.13 皮肤：Obsidian 紫灰（代码/高亮跟着主题走） */
+[data-theme="obsidian"] {
+  --codex-hi: #5c4a8a;
+}
+[data-theme="obsidian"] ::selection { background: rgba(124, 98, 210, .58); color: #fff; }
+

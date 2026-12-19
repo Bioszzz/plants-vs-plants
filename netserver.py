@@ -24,6 +24,7 @@ v0.22：房主控制台（自带一个 HTTP 服务，默认 8090）+ 开局种�
 """
 
 import hmac
+import ipaddress
 import json
 import os
 import queue
@@ -36,8 +37,10 @@ import time
 import traceback
 import urllib.parse
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
+import httpguard
+import netinfo
 import netproto
 import paths
 from bots import BotController
@@ -97,6 +100,13 @@ class RemoteController(Controller):
         #   ★ 与 self.name 分开存：name 始终是"当前该显示的名字"（默认值兜底），
         #     custom 用来告诉引擎"这是自定义名 → tag 要补编号"。
         self.custom = None
+        # 【v0.86】重连令牌：身份只认服务端发的一次性随机令牌，不再按名字猜。
+        #   join 消息里带 token（老客户端仍可只发 name，没有 token 就当新玩家）。
+        self.join_token = None
+        self.token = None          # 本连接最终拿到的座位令牌（hello 下发）
+        self.reclaimed = False     # 这连接是不是凭 token 认回了旧座位
+        self.name_locked = False   # 开局快照后名字不再改
+        self._join_ev = threading.Event()
         self._reader = netproto.Reader(sock)
         self._inbox = queue.Queue()
         self._q = None       # 当前待答的问题
@@ -129,8 +139,19 @@ class RemoteController(Controller):
                 return
             # 【v0.35】"起名"是【报到消息】，不是一次决策 —— 就地收下，
             #   别塞进 _inbox 让 poll 去判（poll 只认 answer，会把它当无关消息丢掉）。
+            # 【v0.86】新客户端先发 join（name + 可选 token），老客户端只发 name。
+            if isinstance(m, dict) and m.get("type") == "join":
+                self._set_custom_name(m.get("value", m.get("name")))
+                tok = m.get("token")
+                if isinstance(tok, str):
+                    tok = tok.strip()
+                    if 0 < len(tok) <= 128:
+                        self.join_token = tok
+                self._join_ev.set()
+                continue
             if isinstance(m, dict) and m.get("type") == "name":
                 self._set_custom_name(m.get("value"))
+                self._join_ev.set()
                 continue
             # 【v0.76】玩家选项同样是"报到消息"，不是一次决策 ——
             #   塞进 _inbox 会被 poll 当无关消息丢掉。
@@ -139,10 +160,16 @@ class RemoteController(Controller):
                 continue
             self._inbox.put(m)
 
+    def wait_join(self, timeout):
+        """等客户端把 join/name 报到消息送到（最多 timeout 秒）。"""
+        self._join_ev.wait(max(0.0, timeout))
+
     def _set_custom_name(self, value):
         """收下自定义名。★ 只做"够不够干净"的基本处理，不做合法性拒绝 ——
         名字是显示名，叫什么都不影响判定（引擎认人用 idx）。
         空 / 非字符串 / 太长 → 当作没起名（退回默认）。"""
+        if self.name_locked:
+            return
         if not isinstance(value, str):
             return
         v = value.strip()
@@ -242,7 +269,13 @@ class RemoteController(Controller):
         if m.get("type") != "answer" or self._q is None:
             return PENDING           # 无关消息 → 忽略，继续等
         value = m.get("value")
-        if not self._q.validate(value):
+        # 【2026-12-19】校验器吃的是远端 JSON：畸形类型让它返回 False，不能抛出去
+        #   把整局中止/卡死（各题的 validate 已做类型检查，这里再兜一层）。
+        try:
+            valid = bool(self._q.validate(value))
+        except Exception:
+            valid = False
+        if not valid:
             # 答案不合法：原问题重发（图形客户端只会发合法值，此处兜底）
             self._send({"type": "msg", "text": "输入无效，请重新选择"})
             self._send(self._q.msg())
@@ -434,7 +467,8 @@ class Room:
         # 实现：跑完一局不关监听口，回到"等人"状态；客户端点「再来一局」重连
         #   同一个端口就是下一局。座位名、战绩都留在这个 Room 对象里。
         self.once = False            # True = 打完一局就退出（自动化测试用 --once）
-        self.seat_names = []         # 上一局的座位名（按 idx-1 存），新一局没报到就沿用
+        self.seat_names = []         # 上一局的座位名（按 idx-1 存；仅凭 token 认回时才沿用）
+        self.seat_tokens = {}        # 座位号 -> 重连令牌（同一个 Room 生命周期内有效）
         self.wins = {}               # 玩家名 -> 胜场（同一个进程内累计，不落盘）
         self.games = 0               # 这个房间一共打了多少局
         self.last_summary = ""       # 上一局的结局（一行字，给控制台和结束面板看）
@@ -677,6 +711,8 @@ class Room:
                     "game_port": self.game_port,
                     "console_port": self.console_port,   # 【v0.43】控制台自己的端口
                     "host_ip": self.host_ip,
+                    # 【v0.86】联机地址候选（Wi-Fi/校园网优先，虚拟网卡标出）
+                    "host_ips": netinfo.candidates(),
                     "winner": self.winner, "error": self.error,
                     "winners": list(self.winners),   # 【v0.45】多人共同获胜靠它
                     # 控制台按钮靠它决定「开局」可不可点
@@ -880,6 +916,11 @@ class Room:
                 self._play_one(srv)
                 if self._stop or self.once:
                     break
+                # 全是电脑的局没人会「再来一局」：不自动无限重开，停在 ended
+                # 等房主点「开局」换配置（以前会立刻自己开下一局，房主 0.1s
+                # 内没点到就被「已经有一局在跑了（playing）」挡下）。
+                if self.total - self.bots <= 0:
+                    break
                 with self._lock:
                     self.state = "waiting"
                     self.joined = 0
@@ -917,7 +958,15 @@ class Room:
         self.bus.emit("请让玩家连接 %s:%d ……" % (self.host_ip, self.game_port))
 
         controllers = []
-        taken = set()          # 已被占用的座位号（重赛时客户端会"认领"自己的旧座位）
+        taken = set()
+        new_tokens = {}
+        old_tokens = dict(self.seat_tokens)
+        # 【v0.86】身份只认重连令牌：
+        #   · 连上后等这一位的 join/name（最多 1.0s；客户端连上就发，老客户端发 name）；
+        #   · token 对得上 → 认回原座位（并沿用原名，如果这次没报名字）；
+        #   · 没 token / 对不上 → 当新玩家坐空位，名字只用他自己报的（没有就默认名），
+        #     绝不继承旧座位名，同名也不能抢旧座位。
+        #   ★ 每位连上就发 hello（带 token），不再等所有人连齐才通知。
         try:
             for i in range(humans):
                 conn, addr = self._accept(srv)
@@ -927,30 +976,52 @@ class Room:
                 # 【v0.83.4】挂"中途开启友好→补发 head"回调（见 apply_prefs）。
                 ctrl.on_need_head = lambda c=ctrl: self._send_head_to(c)
                 ctrl.addr = ("%s:%d" % (addr[0], addr[1])) if addr else None
-                # 【v0.63】★ 重赛时【按名字把座位复原】。
-                #   用户要求"保留名字，座位等等一系列信息"。只按连接顺序分配的话，
-                #   谁先点「再来一局」谁就变 1 号位 —— 名字会跟着换位，战报前后对不上。
-                #   ★ 客户端重连后会立刻把名字再报一次（webui.rematch），
-                #     这里给 0.12 秒让它落地（与 v0.59 的 0.15s 同一手法）。
-                if self.seat_names:
-                    time.sleep(0.12)
-                    nm = getattr(ctrl, "custom", None)
-                    if nm and nm in self.seat_names:
-                        want = self.seat_names.index(nm) + 1
-                        if 1 <= want <= humans and want not in taken:
-                            ctrl.idx = want
-                # 座位号冲突（重名 / 名字没报上来）→ 退到最小的空位
-                if ctrl.idx in taken:
-                    for n in range(1, humans + 1):
-                        if n not in taken:
-                            ctrl.idx = n
+                ctrl.wait_join(1.0)
+
+                tok = ctrl.join_token
+                claimed = False
+                if tok:
+                    for seat, stok in old_tokens.items():
+                        if (1 <= seat <= humans and seat not in taken
+                                and hmac.compare_digest(stok, tok)):
+                            ctrl.idx = seat
+                            ctrl.reclaimed = True
+                            claimed = True
+                            taken.add(seat)
                             break
-                taken.add(ctrl.idx)
+                if not claimed:
+                    if ctrl.idx in taken:
+                        for n in range(1, humans + 1):
+                            if n not in taken:
+                                ctrl.idx = n
+                                break
+                    taken.add(ctrl.idx)
+                old = old_tokens.get(ctrl.idx)
+                if (ctrl.reclaimed and old and ctrl.join_token
+                        and hmac.compare_digest(old, ctrl.join_token)):
+                    seat_tok = old
+                else:
+                    # 新玩家（或旧令牌失效）占了这个座位：旧令牌立刻作废
+                    seat_tok = secrets.token_urlsafe(18)
+                ctrl.token = seat_tok
+                new_tokens[ctrl.idx] = seat_tok
+                if ctrl.reclaimed and not ctrl.custom:
+                    prev = (self.seat_names[ctrl.idx - 1]
+                            if ctrl.idx - 1 < len(self.seat_names) else None)
+                    if prev:
+                        ctrl.custom = prev
+                        ctrl.name = prev
+
                 controllers.append(ctrl)
-                netproto.send_msg(conn, {"type": "hello", "idx": ctrl.idx, "total": total})
+                controllers.sort(key=lambda c: c.idx)
+                try:
+                    netproto.send_msg(ctrl.sock, {"type": "hello", "idx": ctrl.idx,
+                                                  "total": total, "token": ctrl.token})
+                except OSError:
+                    pass
                 with self._lock:
-                    self.joined = len(controllers)
                     self._controllers = list(controllers)
+                    self.joined = len(controllers)
                 # 【v0.43】把来源也播出来：房主"连了人却没见能开局"时，
                 #   这行能直接看出收没收到、收到的是哪台机器。
                 self.bus.emit("player%d 已连接（%d/%d）%s" % (
@@ -959,6 +1030,8 @@ class Room:
                 self._emit()
         except OSError:
             return self._finish(error="监听被中断")
+        self.seat_tokens = {k: v for k, v in new_tokens.items()
+                            if 1 <= k <= humans}
 
         # 【v0.63】重赛认领之后，controllers 可能不是按 idx 排的；引擎按
         #   "列表第 i 个 = i+1 号玩家"建人，所以这里必须按座位号排回来。
@@ -1000,14 +1073,8 @@ class Room:
                 except (OSError, ConnectionError):
                     pass
 
-        # 【v0.59】★ 人齐之后先给"报到名字"一个极短的落地窗口。
-        #   name 是【连接后的第一条消息】，走的是 RemoteController 的读线程；
-        #   而 _accept 最后一个客户端返回后，这里紧接着就要快照名字。
-        #   同机多开（playtest.py 的 N 个座位连同一个 127.0.0.1）时，最后一个
-        #   座位的 connect 与这次 accept 几乎同时，读线程往往还没来得及把 name
-        #   读出来 —— 结果最后一个座位在战报里永远是 playerN（实测确实如此）。
-        #   0.15 秒对一局的开场毫无影响，但足以让局域网/本机的报到消息落地。
-        time.sleep(0.15)
+        # 【v0.86】报到已经由 join/name 事件等到位，不再靠固定 sleep 赌落地。
+        # 名字快照在开局这一刻锁定；后来到的 name 消息本局、本连接都不再生效。
 
         # 【v0.35】座位表：谁报过名就播一条，让大家知道"几号位是谁"。
         #   ★ 走【每个客户端的 notify】（不是 bus.emit）—— 座位表是给【玩家】看的，
@@ -1035,12 +1102,12 @@ class Room:
         #     而 connect 后紧接着就报名，正常根本不会晚到。
         # 【v0.63】★ 重赛时沿用上一次的座位名：客户端万一没及时报到（重连比
         #   首次连接更容易抢跑），也不能让战报里忽然全是 playerN。
+        # 【v0.86】只用自己的名字；没 token 的新连接绝不回填旧座位名。
         names = []
         for i, c in enumerate(controllers):
             nm = getattr(c, "custom", None)
-            if not nm and i < len(self.seat_names) and self.seat_names[i]:
-                nm = self.seat_names[i]
-                c.custom = nm        # 回填：战报 / 座位表 / 战绩都用它
+            if isinstance(c, RemoteController):
+                c.name_locked = True
             names.append(nm)
         self.seat_names = names
         player_names = names
@@ -1270,21 +1337,13 @@ def _as_int(v, default):
 
 
 def lan_ip():
-    """本机在局域网里的地址 —— 房主要念给朋友听的那个 IP。
+    """本机默认联机地址 —— 优先 Wi-Fi/以太网，不再只信默认出口路由。
 
-    ★ 不真的发包：UDP "连"一个外部地址只是让内核做一次路由查询、
-      挑出"出口网卡"，并没有任何数据真的发出去；然后 getsockname() 就知道
-      该网卡的地址了。比遍历网卡接口可靠得多（多网卡/虚拟网卡时尤其明显）。
-      没网就退回 127.0.0.1（同机测试照样能用）。
+    【v0.86】校园网 172.16~172.31 很常见，手机连校园 Wi-Fi + 开流量时默认路由
+    可能走蜂窝；枚举网卡（netinfo）能正确挑出 wlan0 的地址。没有候选才退回
+    老的 UDP 出口探测（不真的发包）；再不行 127.0.0.1。
     """
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))
-        return s.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        s.close()
+    return netinfo.default_ip()
 
 
 # ======================================================================
@@ -1372,7 +1431,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             host = (self.client_address or ("", 0))[0]
         except Exception:                        # noqa: BLE001
             return False
-        return host in ("127.0.0.1", "::1", "localhost", "0.0.0.0")
+        return host in ("127.0.0.1", "::1")
 
     def _cookie_token(self):
         """只读 Cookie 里的 pvp_k；没有就返回空串。
@@ -1439,7 +1498,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         self._extra_headers = (
             ("Set-Cookie",
-             "pvp_k=%s; Path=/; SameSite=Lax"
+             "pvp_k=%s; Path=/; SameSite=Strict; HttpOnly"
              % urllib.parse.quote(self.auth_token, safe="")),)
 
     def _need_key_page(self):
@@ -1476,6 +1535,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        # 【2026-12-19】控制台绑 0.0.0.0：先过同源守卫（Host 只认回环或 IP 字面量、
+        #   Origin/Referer 必须同源），口令仍是另一道关，见 _authorized。
+        if not httpguard.guard(self, allow_lan=True):
+            return
         path = self.path.split("?")[0]
         # 【v0.83.6】读也要口令：只挡写的话，局域网里任何人打开这个网址就能看
         #   "你们打到哪一回合、谁在场、最近几十条战报"，还有玩家名。
@@ -1501,6 +1564,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._file("style.css")
         if path == "/api/host/status":
             return self._json(self.room.status())
+        if path == "/api/host/ips":
+            # 【v0.86】重新枚举一次联机地址候选（控制台「重新检测」按钮）
+            return self._json({"ok": True, "current": self.room.host_ip,
+                               "items": netinfo.candidates()})
         if path == "/api/options":
             # 【2026-12-02】控制台的勾选项落 .cache/options.json（与玩家页共用一份）
             ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
@@ -1524,11 +1591,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        if not httpguard.guard(self, allow_lan=True):
+            return
         path = self.path.split("?")[0]
         self._extra_headers = ()
         # 【v0.83.5】写操作要先过口令（本机回环免口令，见 _authorized 的注释）。
         #   ★ 为什么要挡：这个控制台绑 0.0.0.0，以前局域网里谁都能关房间/改设置。
         if not self._authorized():
+            # 没读 body 就关连接，Windows 会把已发出的 body 变成 RST，页面拿不到这份 403。
+            httpguard.discard_body(self)
             return self._json({"ok": False,
                                "err": "这个控制台只接受带口令的请求（口令在服务端启动信息里）"},
                               code=403)
@@ -1536,7 +1607,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         #   只 shutdown 控制台的话，main 还在 while 里等，线程永不退出。
         if path == "/__exit":
             return self._exit_self()
-        body = self._read_json()
+        try:
+            body = httpguard.read_json(self)
+        except httpguard.BadRequest as e:
+            return self._json({"ok": False, "err": str(e)}, code=e.status)
 
         if path == "/api/options":
             ns = body.get("ns")
@@ -1559,6 +1633,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             except OSError as e:
                 return self._json({"ok": False, "err": str(e)})
+
+        if path == "/api/host/ip":
+            # 【v0.86】房主手选 / 手填联机地址；只接受合法 IPv4（或 IPv6 字面量）
+            ip = str(body.get("ip") or "").strip()
+            try:
+                ipaddress.IPv4Address(ip)
+            except ValueError:
+                try:
+                    ipaddress.IPv6Address(ip)
+                except ValueError:
+                    return self._json({"ok": False, "err": "IP 地址格式不对"})
+            with self.room._lock:
+                self.room.host_ip = ip
+            self.room.bus.emit("联机地址已改为 %s:%d" % (ip, self.room.game_port))
+            self.room._emit()
+            return self._json({"ok": True, "status": self.room.status()})
 
         if path == "/api/host/config":
             # 【v0.43】「确定（保存设置）」：只存参数与规则，不开局。
@@ -1592,19 +1682,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             ok, err = self.room.stop()
             return self._json({"ok": ok, "err": err, "status": self.room.status()})
 
-        # 【云服务模式】开云房：要号 + 起 SSH 隧道 + 心跳。密码只在内存，不落盘不缓存。
+        # 【云服务模式】开云房：要号 + 在 7001 上升级反向隧道（纯 socket，密码校验）
+        # 密码由控制台手输，作为 X-Token 发给发号服务；APK 里不带任何密钥。
         if path == "/api/cloud/start":
             import cloud_mode
-            token = ""
-            try:
-                tok_path = os.path.join(BASE_DIR, "云服务", "lobby", "lobby.info")
-                with open(tok_path, encoding="utf-8") as f:
-                    token = f.read().strip()
-            except Exception:
-                pass
             ok, err, st = cloud_mode.ROOM.start(
-                body.get("server"), body.get("password"), token,
-                self.room.game_port)
+                body.get("server"), body.get("password"), self.room.game_port)
             return self._json({"ok": ok, "err": err, "cloud": st})
 
         # 【云服务模式】关云房：收隧道 + 还号
@@ -1615,15 +1698,6 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     # ---------- 工具 ----------
-    def _read_json(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if not n:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except ValueError:
-            return {}
-
     def _exit_self(self):
         """关【这一个】房间：置本实例的停止位 + 延时 shutdown 控制台。
 
@@ -1653,6 +1727,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if code >= 400:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(data)
 
@@ -1716,7 +1793,7 @@ def start_console(preferred_port, bus, room, tries=12, stop_event=None):
     })
     for p in range(preferred_port, preferred_port + tries):
         try:
-            httpd = ThreadingHTTPServer(("", p), cls)
+            httpd = httpguard.HttpServer(("", p), cls)
         except OSError:
             continue
         threading.Thread(target=httpd.serve_forever, daemon=True).start()

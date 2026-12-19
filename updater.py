@@ -43,6 +43,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -68,6 +69,42 @@ UPDATE_TMP = os.path.join(".cache", "_update_tmp")
 # 【v0.83.5】同一个进程里两个更新入口（网页 / 壳）串行化，见 install 的注释。
 _INSTALL_LOCK = threading.RLock()
 UA = "plant-vs-plant-updater"
+
+# 下载来源限制：更新包只从 Gitee 的 HTTPS 地址取（含它的 CDN 子域）；
+# 单包上限 20 MB —— 正式包约 300 KB，留足余量。
+ALLOWED_HOSTS = ("gitee.com",)
+MAX_DOWNLOAD = 20 * 1024 * 1024
+
+
+def _url_ok(url):
+    """只允许 https + Gitee 域名（含子域）、默认 443 端口、不带用户名密码。"""
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        return False
+    if u.scheme != "https" or u.username is not None or u.password is not None:
+        return False
+    host = (u.hostname or "").lower()
+    if not host:
+        return False
+    if not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
+        return False
+    return port in (None, 443)
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """重定向也必须落在白名单内，不能 302 到别的主机。"""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _url_ok(newurl):
+            raise urllib.error.HTTPError(newurl, code, "重定向到不允许的地址", headers, fp)
+        return urllib.request.HTTPRedirectHandler.redirect_request(
+            self, req, fp, code, msg, headers, newurl)
+
+
+def _open_url(req, timeout):
+    opener = urllib.request.build_opener(_SafeRedirect())
+    return opener.open(req, timeout=timeout)
 
 
 # ======================================================================
@@ -116,6 +153,8 @@ def _pick_asset(assets, tag):
         if not url:
             continue
         if "/archive/" in url:              # ★ 平台自动附带的源码归档，不是发布物
+            continue
+        if not _url_ok(url):                 # ★ 只认 Gitee HTTPS，别被引到别处
             continue
         low = name.lower()
         if not (low.endswith(".zip") or url.lower().endswith(".zip")):
@@ -186,19 +225,25 @@ def download(url, timeout=60, progress=None, expect_size=0):
     ★ 大小对不上就当失败：Gitee 偶尔会返回一个 HTML 错误页（200 + 网页），
       不校验的话下一步解压会报"不是 zip"，看不出真正原因。
     """
+    if not _url_ok(url):
+        raise ValueError("更新包地址不安全（只允许 https://gitee.com）")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     buf = io.BytesIO()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout) as resp:
         total = 0
         try:
             total = int(resp.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
             total = 0
+        if total > MAX_DOWNLOAD:
+            raise ValueError("更新包太大（%d 字节，上限 %d）" % (total, MAX_DOWNLOAD))
         while True:
             chunk = resp.read(65536)
             if not chunk:
                 break
             buf.write(chunk)
+            if buf.tell() > MAX_DOWNLOAD:
+                raise ValueError("更新包太大（超过 %d 字节）" % MAX_DOWNLOAD)
             if progress:
                 progress(buf.tell(), total)
     data = buf.getvalue()
@@ -349,25 +394,14 @@ def _real_interpreter():
 
 
 def smoke_import(dir_path, timeout=90):
-    """在解压出来的目录里真跑一次 import —— 把"包坏了"挡在覆盖之前。
+    """把"包坏了"挡在覆盖之前：逐文件 compile，不执行下载包里的代码。
 
-    ★ 只 import 不启动：`import engine` 只做模块级定义，不会开服务、不读网络。
-    ★ 用 sys.executable（跑 updater 的那个 Python），和用户实际运行的环境一致。
+    ★ 更新包 authenticity 靠 HTTPS + 来源白名单，不能靠"先跑一下试试"。
+      旧实现会起子进程 import 整包 —— 等于在覆盖前就执行了下载到的代码；
+      现在只 compile 到字节码，语法错 / 缺关键文件照样拦下。
+    ★ timeout 保留在签名里兼容旧调用；函数不再起子进程。
     """
-    code = ("import engine, plants_data, netproto, bots, console_ui, "
-            "netclient, netserver, webui, playtest, main, updater\n"
-            "print('IMPORT_OK')\n")
-    exe = _real_interpreter()
-    if not exe:
-        # ★ 安卓 POC：内嵌解释器没有「第二个解释器」可起，退回逐文件 compile。
-        #   PC 上这里永不触发 —— 别为了它改 PC 行为。
-        _smoke_compile(dir_path)
-        return
-    r = subprocess.run([exe, "-c", code], cwd=dir_path,
-                       capture_output=True, text=True, timeout=timeout)
-    if r.returncode != 0 or "IMPORT_OK" not in (r.stdout or ""):
-        raise BadPackage("解压出来的代码 import 不起来：\n%s"
-                         % ((r.stderr or r.stdout or "").strip()[:800]))
+    _smoke_compile(dir_path)
 
 
 # ======================================================================

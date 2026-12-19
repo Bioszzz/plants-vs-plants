@@ -395,6 +395,15 @@ body {
   color: var(--text); border-color: #4a5b50; background: var(--card-hi);
 }
 #topbar button.chip:disabled { opacity: .45; cursor: default; }
+/* 【0.2.9 / v0.85.x】顶栏「使用说明」是 <a class="chip">，跟按钮 chip 同一套外观与手型 */
+a.chip { text-decoration: none; font-family: inherit; }
+#topbar a.chip, #codex-top a.chip {
+  cursor: pointer;
+  transition: color .12s, border-color .12s, background .12s;
+}
+#topbar a.chip:hover, #codex-top a.chip:hover {
+  color: var(--text); border-color: #4a5b50; background: var(--card-hi);
+}
 #topbar button.chip:active { transform: translateY(1px); }
 /* 【v0.76】回退的分裂按钮：主键 + 一个小箭头（只展开更多选项） */
 #topbar button.chip.caret { padding: 3px 6px; margin-left: -4px; }
@@ -514,19 +523,50 @@ details.adv > summary:hover { color: var(--text); }
 }
 
 /* 【v0.25】房间规则勾选项（房主控制台 / 多开试玩台各一处）。
-   单独一个类，不蹭 .field —— .field 把 input 撑成 100% 宽，
-   套在复选框上会变成一条横贯整行的方块。 */
+   【0.2.16】改成和整页一致的选项卡：每个规则一张 card 底 + 描边圆角，
+   自绘复选框（系统默认白方块在深色底上格格不入）；勾选后描边/左侧色条用主题色，
+   蓝灰、Obsidian 皮肤会自动跟着 --green 变。 */
 .rulecheck {
-  display: flex; align-items: flex-start; gap: 8px;
+  display: flex; align-items: flex-start; gap: 10px;
+  margin: 0; padding: 10px 12px;
   font-size: 12px; color: var(--text-dim);
-  margin: 2px 0 10px; text-align: left; cursor: pointer;
+  text-align: left; cursor: pointer;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  transition: background .12s, border-color .12s, box-shadow .12s;
 }
-.rulecheck input { width: auto; margin: 3px 0 0; flex: none; }
+.rulecheck:hover { background: var(--card-hi); border-color: var(--green-dim); }
+.rulecheck:has(input:checked) {
+  background: var(--card-hi);
+  border-color: var(--green);
+  box-shadow: inset 3px 0 0 var(--green);
+}
+.rulecheck input {
+  appearance: none; -webkit-appearance: none;
+  width: 18px; height: 18px; margin: 1px 0 0; flex: none;
+  border: 1px solid var(--line); border-radius: 5px;
+  background: var(--bg); cursor: pointer;
+  transition: background .12s, border-color .12s;
+  position: relative;
+}
+.rulecheck input:hover { border-color: var(--green); }
+.rulecheck input:checked { background: var(--green-dim); border-color: var(--green); }
+.rulecheck input:checked::after {
+  content: ''; position: absolute;
+  left: 5px; top: 1px; width: 5px; height: 10px;
+  border: solid #fff; border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.rulecheck input:disabled { opacity: .45; cursor: default; }
+.rulecheck input:disabled:hover { border-color: var(--line); }
+.rulecheck:has(input:disabled) { opacity: .55; cursor: default; }
 
 /* 【v0.73】名称 + 一行简介（简介常显，不再只藏在 title 里）。 */
-.rulecheck .rule-text { display: flex; flex-direction: column; gap: 1px; }
-.rulecheck .rule-name { color: var(--text); font-size: 12.5px; }
-.rulecheck .rule-desc { font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+.rulecheck .rule-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rulecheck .rule-name { color: var(--text); font-size: 13px; font-weight: 600; }
+.rulecheck .rule-desc { font-size: 11px; color: var(--text-dim); line-height: 1.45; }
+.rulecheck:has(input:checked) .rule-name { color: var(--green); }
 
 .err {
   min-height: 18px; font-size: 12px; color: var(--danger);
@@ -840,4 +880,63 @@ details.adv > summary:hover { color: var(--text); }
   .tcard:hover:not(:disabled),
   .btn:hover:not(:disabled),
   .ring-node.pickable:hover { transform: none; }
+}
+
+/* ★ 0.2.15 皮肤：蓝灰（可选，不覆盖默认 :root 植物绿）。 */
+[data-theme="slate"] {
+  --bg: #17181c;
+  --panel: #1e2024;
+  --card: #22252c;
+  --card-hi: #2b303a;
+  --line: #343842;
+  --text: #d7d9e0;
+  --text-dim: #8b909c;
+  --green: #7aa2f7;
+  --green-dim: #3a5a92;
+  --fire: #e2703a;
+  --water: #4aa8d8;
+  --superdef: #e8c86a;
+  --immune: #a98be0;
+  --danger: #e05a5a;
+  --gold: #d9b45b;
+  --shadow: 0 4px 14px rgba(0, 0, 0, .42);
+}
+[data-theme="slate"] ::selection {
+  background: rgba(122, 162, 247, .36);
+  color: #f2f6ff;
+}
+[data-theme="slate"] input,
+[data-theme="slate"] textarea,
+[data-theme="slate"] select {
+  accent-color: #7aa2f7;
+}
+/* ★ 0.2.13 皮肤：Obsidian 紫灰。POC 壳按 data-theme 切换；
+   默认（无属性）仍是植物斗争原本的深墨绿。 */
+::selection { background: rgba(122, 162, 247, .35); color: #fff; }
+[data-theme="obsidian"] {
+  --bg: #1e1e1e;
+  --panel: #262626;
+  --card: #2a2a2a;
+  --card-hi: #333333;
+  --line: #424242;
+  --text: #d4d4d4;
+  --text-dim: #999999;
+  --green: #a882ff;
+  --green-dim: #6c58a0;
+  --fire: #e2703a;
+  --water: #4aa8d8;
+  --superdef: #e8c86a;
+  --immune: #c39bff;
+  --danger: #e05a5a;
+  --gold: #d9b45b;
+  --shadow: 0 4px 14px rgba(0, 0, 0, .5);
+}
+[data-theme="obsidian"] ::selection {
+  background: rgba(124, 98, 210, .58);
+  color: #fff;
+}
+[data-theme="obsidian"] input,
+[data-theme="obsidian"] textarea,
+[data-theme="obsidian"] select {
+  accent-color: #a882ff;
 }

@@ -345,12 +345,25 @@ def find_replays():
     return out
 
 
-def resolve_path(arg):
+def resolve_path(arg, safe=False):
     """把"一句人话"变成录像文件路径。
 
     依次尝试：原样路径 → 加 .json → 在 .userdata/对局录像/ 里找 → 按片段模糊匹配（新的优先）。
     返回 (路径, None) 或 (None, 错误说明)。
+    ★ safe=True 时只认录像文件名/片段（网页接口用），不接受任意本机路径。
     """
+    if safe:
+        arg = arg.strip() if isinstance(arg, str) else ""
+        if (not arg or len(arg) > 120
+                or any(ch in arg for ch in ("/", "\\", ":"))
+                or arg in (".", "..")):
+            return None, "只填录像文件名或片段，不能带路径"
+        hits = [x for x in find_replays() if arg in x[1]]
+        if len(hits) == 1:
+            return hits[0][2], None
+        if hits:
+            return hits[0][2], "匹配到 %d 个，用了最新的：%s" % (len(hits), hits[0][1])
+        return None, "找不到录像：%s" % arg
     if os.path.isfile(arg):
         return os.path.abspath(arg), None
     if os.path.isfile(arg + ".json"):

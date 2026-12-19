@@ -4,6 +4,8 @@
 *.md  text
 # bat 是 GBK + CRLF，必须原样存取（-text = 当二进制）
 *.bat -text
+# 【2026-12-19】使用说明配图原样存取
+*.webp -text
 # 【2026-12-02】签名 keystore / APK 原样存取（与主 .gitattributes 同一件事）
 *.keystore -text
 *.apk -text

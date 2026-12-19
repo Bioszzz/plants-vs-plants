@@ -35,9 +35,10 @@
       <button id="btn-disc" class="chip hidden">断开</button>
       <span id="round-chip" class="chip">第 0 回合</span>
       <span id="me-chip" class="chip me">未连接</span>
-      <!-- 【v0.78】退出本客户端：只停这一个网页版实例，房间里别人不受影响。
+      <!-- 【v0.78】退出本客户端：只停这一个客户端实例，房间里别人不受影响。
            文案写在 data-msg 里，逻辑在 exit.js（四页共用一份）。 -->
-      <button id="btn-exit" class="chip danger" data-msg="退出网页版客户端？&#10;&#10;只关你这一端，房间里其他玩家不受影响；这一局你回不来了。">■ 退出</button>
+      <a class="chip" href="https://gitee.com/Bioszzz/plants-vs-plants/blob/master/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md" target="_blank" rel="noopener">使用说明</a>
+      <button id="btn-exit" class="chip danger" data-msg="退出客户端？&#10;&#10;只关你这一端，房间里其他玩家不受影响；这一局你回不来了。">■ 退出</button>
     </div>
   </header>
 
@@ -110,7 +111,7 @@
       <span class="logo"></span>
       <h1>植物斗争</h1>
     </div>
-    <p class="sub">网页版客户端 —— 连上服务器开始对局</p>
+    <p class="sub">客户端 —— 连上服务器开始对局</p>
 
     <!-- 【v0.35】起名：进房前给自己起个名字，战报里就显示"名字(编号)"。
          名字缓存在本机（项目内 .userdata/names.json），下次自动带出。 -->
@@ -154,14 +155,10 @@
       跨网（校园网 / 不同城市的宽带）要先组虚拟局域网 —— 见 README 的联机一节。
     </p>
 
-    <!-- 【v0.19】版次与检查更新。
-         版本号由 webui.py 从 VERSION 文件（git tag 生成）读出来下发，
-         页面上不写死 —— 否则每次发版都要改前端，迟早忘了改。 -->
+    <!-- 版次显示；更新统一交给外壳（启动时新版本发现 + 设置里的手动更新）。 -->
     <div class="ver">
       <span>版次</span><span class="vno" id="ver-no">…</span>
-      <button class="lnk" id="btn-update">检查更新</button>
     </div>
-    <div class="newver" id="ver-msg"></div>
   </div>
 </div>
 

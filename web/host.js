@@ -10,6 +10,7 @@ const $ = (id) => document.getElementById(id);
 const LABEL = { idle: '未开局', waiting: '等人连接', playing: '对局中', ended: '已结束' };
 
 let STATUS = { state: 'idle' };
+let IP_ITEMS = [];    // 【v0.86】联机地址候选（自动检测 + 安卓原生桥合并）
 let lastHp = {};      // 上一条场面的血量，用来判断"谁被打了"（抖一下）
 let formInit = false; // 表单只在页面加载后回填一次，免得把房主正在填的数字冲掉
 let savedAt = 0;      // 【v0.43】上次点「确定」的时间，用来给回执加个"✓ 已保存"的高亮
@@ -105,6 +106,7 @@ function sameRules(a, b) {
 /* ---------- 启动 ---------- */
 let sseOpened = false;   // 是否已经成功连过一次；第二次 onopen = 断线重连
 fetch('/api/host/status').then(r => r.json()).then(applyStatus).catch(() => {});
+loadIps();
 connectSSE();
 
 function resetLog() {
@@ -192,10 +194,137 @@ function applyStatus(st) {
     applyRulesToUI(st.rules);
   }
   $('setup-err').textContent = st.error || '';
+  syncIpSelect(st);       // 【v0.86】联机地址下拉与当前地址保持一致
   renderSaved(st);        // 【v0.43】"当前设置（已保存）"回执
   renderJoined(st);       // 【v0.43】已连接的玩家
   tip(st);
 }
+
+/* ---------- 【v0.86】联机地址自动识别 / 选择 ---------- */
+function ipItemText(it) {
+  const parts = [it.label || '地址', it.ip];
+  if (it.iface) parts.push(it.iface);
+  if (it.desc) parts.push(it.desc);
+  if (it.virtual) parts.push('虚拟网卡·不推荐');
+  return parts.join(' · ');
+}
+
+function mergeNativeIps(items) {
+  // 安卓壳：Python 的 ioctl 枚举在部分系统上拿不全，原生 NetworkInterface
+  // 能准确标出 Wi-Fi / 蜂窝 / VPN；有原生结果就并进来（同名以原生为准）。
+  try {
+    if (window.NativeBridge && NativeBridge.getLanCandidates) {
+      const raw = NativeBridge.getLanCandidates();
+      const arr = JSON.parse(raw || '[]');
+      if (Array.isArray(arr)) {
+        arr.forEach(n => {
+          if (!n || !n.ip) return;
+          const idx = items.findIndex(x => x.ip === n.ip);
+          if (idx >= 0) items[idx] = Object.assign({}, items[idx], n);
+          else items.push(n);
+        });
+      }
+    }
+  } catch (_) {}
+  const pri = { wifi: 10, lan: 20, hotspot: 25, other: 30, cell: 60, vpn: 70, virtual: 90 };
+  items.sort((a, b) => (pri[a.kind] || 50) - (pri[b.kind] || 50));
+  return items;
+}
+
+function renderIpSelect(st) {
+  const sel = $('f-ip');
+  const cur = (st && st.host_ip) || (STATUS && STATUS.host_ip) || '';
+  sel.innerHTML = '';
+  if (!IP_ITEMS.length) {
+    const o = document.createElement('option');
+    o.value = ''; o.textContent = '未检测到可用地址（可手动填）';
+    sel.appendChild(o);
+  } else {
+    IP_ITEMS.forEach(it => {
+      const o = document.createElement('option');
+      o.value = it.ip;
+      o.textContent = ipItemText(it);
+      sel.appendChild(o);
+    });
+  }
+  if (cur && !Array.from(sel.options).some(o => o.value === cur)) {
+    const o = document.createElement('option');
+    o.value = cur; o.textContent = '当前 · ' + cur;
+    sel.appendChild(o);
+  }
+  let pick = cur;
+  if (!pick || !Array.from(sel.options).some(o => o.value === pick)) {
+    const best = IP_ITEMS.find(x => !x.virtual && ['wifi', 'lan', 'hotspot'].includes(x.kind))
+              || IP_ITEMS.find(x => !x.virtual) || IP_ITEMS[0];
+    pick = best ? best.ip : '';
+  }
+  if (pick) sel.value = pick;
+}
+
+function syncIpSelect(st) {
+  if (!st) return;
+  if (!IP_ITEMS.length && st.host_ips && st.host_ips.length) {
+    IP_ITEMS = mergeNativeIps(st.host_ips.slice());
+  }
+  renderIpSelect(st);
+}
+
+function setIpMessage(txt) { $('ip-msg').textContent = txt || ''; }
+
+function loadIps() {
+  fetch('/api/host/ips').then(r => r.json()).then(d => {
+    if (!d || !d.ok) return;
+    let items = Array.isArray(d.items) ? d.items.slice() : [];
+    items = mergeNativeIps(items);
+    IP_ITEMS = items;
+    renderIpSelect({ host_ip: d.current });
+    const usable = items.filter(x => !x.virtual && ['wifi', 'lan', 'hotspot'].includes(x.kind));
+    if (!items.length) {
+      setIpMessage('未识别到局域网 IPv4；可以手动填 IP，或检查网络后点「重新检测」。');
+    } else if (!usable.length) {
+      const onlyCell = items.some(x => x.kind === 'cell');
+      setIpMessage('没有识别到 Wi-Fi / 以太网地址' +
+        (onlyCell ? '（当前可能是蜂窝网络地址，同网同学通常连不上）' : '') +
+        '；连着校园网的话等连上后再点「重新检测」。');
+    } else {
+      setIpMessage('已识别 ' + items.length + ' 个地址，默认优先 Wi-Fi / 以太网。');
+      // 若服务端当前地址不是推荐类（例如安卓上 Python 默认拿到蜂窝 10.x），
+      // 自动切到 Wi-Fi / 以太网 / 热点里排第一的地址
+      const curOk = items.some(x => x.ip === d.current && !x.virtual &&
+        ['wifi', 'lan', 'hotspot'].includes(x.kind));
+      if (usable.length && (!d.current || !curOk) && usable[0].ip !== d.current) {
+        applyIp(usable[0].ip, true);
+      }
+    }
+  }).catch(() => {
+    setIpMessage('检测地址失败（控制台后端没响应）。');
+  });
+}
+
+function applyIp(ip, quiet) {
+  post('/api/host/ip', { ip: ip }).then(d => {
+    if (d.ok) {
+      if (d.status) applyStatus(d.status);
+      $('f-ip-manual').value = '';
+      setIpMessage('已切换联机地址为 ' + ip + '（游戏端口 ' + (STATUS.game_port || '') + '）');
+    } else if (!quiet) {
+      setIpMessage(d.err || '切换地址失败');
+    }
+  });
+}
+
+$('f-ip').onchange = () => {
+  if ($('f-ip').value) applyIp($('f-ip').value);
+};
+$('btn-ip-refresh').onclick = () => {
+  setIpMessage('正在重新检测……');
+  loadIps();
+};
+$('btn-ip-use').onclick = () => {
+  const ip = $('f-ip-manual').value.trim();
+  if (!ip) { setIpMessage('先填一个 IP 地址'); return; }
+  applyIp(ip);
+};
 
 /* 【v0.43】把服务端【真正存着的】参数与规则原样回显出来 ——
    房主调整完不再靠猜"到底生效没有"，这里显示的就是开局会用的那一份。
@@ -236,8 +365,8 @@ function renderJoined(st) {
   const humans = st.humans || 0;
   const list = st.joined_names || [];
   const items = list.map(j => {
-    const nm = (j.name && j.name !== ('player' + j.idx)) ? ('（' + j.name + '）') : '';
-    return 'player' + j.idx + nm + (j.addr ? ' <span class="from">← ' + j.addr + '</span>' : '');
+    const nm = (j.name && j.name !== ('player' + j.idx)) ? ('（' + esc(j.name) + '）') : '';
+    return 'player' + j.idx + nm + (j.addr ? ' <span class="from">← ' + esc(j.addr) + '</span>' : '');
   }).join('、');
   box.innerHTML = '已连接 <b>' + list.length + '/' + humans + '</b>' +
     (items ? '：' + items : '（还没有客户端连上）');
@@ -279,7 +408,7 @@ function tip(st) {
     : '';
   if (st.state === 'idle') {
     box.innerHTML = '改完参数记得先点「确定（保存设置）」；点「开局」后，让玩家连接 ' + addr +
-      '：控制台版 <code>netclient.py</code> · 网页版 <code>webui.py</code>。' + cport;
+      '：控制台版 <code>netclient.py</code> · 客户端 <code>webui.py</code>。' + cport;
     return;
   }
   const who = st.bots ? '（另有 ' + st.bots + ' 个电脑）' : '';
@@ -387,13 +516,13 @@ function post(url, body) {
 }
 
 /* ---------- 【云服务模式】 ----------
-   【2026-12-19】服务器地址 + 密码都落 .cache/options.json（cloud 段）：
-     · 服务器地址：换云只改一次（一直如此）。
-     · 密码：勾了「记住密码」才存（明文，cloud.password）；控制台下次打开自动回填。
-       不勾则和以前一样每次手填、用完即清。
+   【2026-12-19】纯 socket 隧道（不走 SSH），但开云房仍要密码：
+     · 服务器地址落 .cache/options.json（cloud 段），换云只改一次；
+     · 密码（= 原 tunnel 密码）由用户手输，作为 X-Token 发给 ECS 校验（错密码 403）；
+       勾了「记住密码」才存（明文，cloud.password）；不勾则每次手填、用完即清。
      · 为什么存 options 而不是 localStorage：控制台多开时端口会顺移（8090→8091…），
        localStorage 按 origin 隔离会各自为政；options 存在服务端，浏览器 / 桌面壳 / 安卓壳共用一份。
-     · tunnel 账号只能做 37080~37089 的远程转发、登不了 shell，泄露影响面就限于这 10 个房号。 */
+     · 密码只换来发号 + 隧道，不登录服务器、无 shell。 */
 const CLOUD_NS = 'cloud';
 
 function applyCloud(st) {
@@ -461,7 +590,7 @@ $('c-copy').onclick = () => {
   }
 };
 
-/* ---------- 场面（和网页客户端同一套排版）---------- */
+/* ---------- 场面（和客户端同一套排版）---------- */
 function renderBoard(st) {
   $('round-chip').textContent = '第 ' + st.round + ' 回合';
   const box = $('players');
@@ -528,12 +657,12 @@ function boardHtml(p) {
     if (s.broken) sub += ' · <span class="broken">已被击破</span>';
     else if (s.inert) sub += ' · <span class="inert">未释放</span>';
     slot = '<div class="slot">' +
-      '<div class="plant-art" style="' + artStyle(s.name) + '">' + s.name.charAt(0) + '</div>' +
-      '<div class="slot-info"><div class="slot-name">' + s.name + '</div>' +
+      '<div class="plant-art" style="' + artStyle(s.name) + '">' + esc(s.name.charAt(0)) + '</div>' +
+      '<div class="slot-info"><div class="slot-name">' + esc(s.name) + '</div>' +
       '<div class="slot-sub">' + sub + '</div></div></div>';
   }
 
-  return '<div class="pcard-head"><div class="pname">' + p.name +
+  return '<div class="pcard-head"><div class="pname">' + esc(p.name) +
     '</div><div class="hp">' + hp + '</div></div>' +
     '<div class="stats">' + stats + '</div>' + slot;
 }

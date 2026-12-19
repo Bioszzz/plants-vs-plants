@@ -19,6 +19,7 @@
       <span id="seed-chip" class="chip">开局种子 0</span>
       <span id="round-chip" class="chip">第 0 回合</span>
       <span id="state-chip" class="chip">未开局</span>
+      <a class="chip" href="https://gitee.com/Bioszzz/plants-vs-plants/blob/master/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md" target="_blank" rel="noopener">使用说明</a>
       <!-- 【v0.78】关闭房间：房间里所有人会被断开，确认文案必须说清 -->
       <button id="btn-exit" class="chip danger" data-msg="关闭房间？&#10;&#10;房间里所有人会被断开，这一局作废。">■ 关闭</button>
     </div>
@@ -45,6 +46,21 @@
         <span>游戏端口</span>
         <input id="f-port" type="number" min="1" max="65535" value="8080" inputmode="numeric">
       </label>
+      <!-- 【v0.86】联机地址：自动枚举网卡（Wi-Fi / 以太网优先，
+           校园网 10.x / 172.x / 192.168.x 私网都会列出，蜂窝与虚拟网卡会单独标出），
+           可重测或手填；选中的地址用于提示与复制给同学。 -->
+      <div class="field" style="grid-column:1/-1">
+        <span>联机地址（自动识别，优先 Wi-Fi / 以太网；蜂窝和虚拟网卡会单独标出）</span>
+        <div class="row" style="margin:0">
+          <select id="f-ip" style="flex:1;min-width:150px"></select>
+          <button id="btn-ip-refresh" class="btn" type="button">重新检测</button>
+        </div>
+        <div class="row" style="margin:8px 0 0">
+          <input id="f-ip-manual" type="text" placeholder="或手动填 IP" inputmode="url" style="flex:1">
+          <button id="btn-ip-use" class="btn" type="button">使用此 IP</button>
+        </div>
+        <div id="ip-msg" class="saved"></div>
+      </div>
     </div>
     <!-- 【v0.49】可选规则集：勾选框【不再写死】—— 由 host.js 按服务端 status
          带下来的 rule_options 动态生成（加一条规则只改 plants_data.RULE_OPTIONS）。
@@ -64,9 +80,9 @@
     <div id="conn-tip" class="tip"></div>
   </section>
 
-  <!-- 【云服务模式】向云要号 + 自动建隧道，把本机的游戏端口搬到公网。
-       【2026-12-19】服务器地址和「记住密码」都走 options.js → .cache/options.json；
-       不勾「记住密码」时仍是每次手填、用完即清。 -->
+  <!-- 【云服务模式】向云要号 + 在同一个 7001 上建反向隧道，把本机的游戏端口搬到公网。
+       【2026-12-19】不再走 SSH，但开云房仍要密码（= 原 tunnel 密码，ECS 校验，错密码 403）；
+       密码勾「记住密码」才走 options.js → .cache/options.json；服务器地址一直记住。 -->
   <section id="cloud" class="panel">
     <div class="panel-title">云服务模式（让别人从公网连进来）</div>
     <div class="host-grid">
@@ -75,8 +91,8 @@
         <input id="c-server" type="text" placeholder="例如 113.44.241.134" inputmode="url">
       </label>
       <label class="field">
-        <span>SSH 密码</span>
-        <input id="c-pass" type="password" placeholder="tunnel 用户的密码" autocomplete="off">
+        <span>云房密码</span>
+        <input id="c-pass" type="password" placeholder="开云房口令（等同原 tunnel 密码）" autocomplete="off">
       </label>
     </div>
     <label class="rulecheck" style="margin:-4px 0 10px">
@@ -92,7 +108,7 @@
     <div id="c-addr" class="saved"></div>
     <div class="tip" style="margin-top:6px">
       开房顺序：先在上面设好人数/端口并点「开局」，再点「开云房」。
-      服务器地址会记住；密码勾了「记住」才存（存在这台电脑上）。关掉云房后号会立即归还。
+      服务器地址会记住；密码不对开不了云房（只给发号服务和隧道，不登录服务器）。关掉云房后号会立即归还。
     </div>
   </section>
 
