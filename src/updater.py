@@ -8,12 +8,12 @@
     python updater.py --dry-run   只下载 + 校验，绝不覆盖
 
 它做什么：
-    ① 问 Gitee 要公开发行版的最新 tag 和 zip 地址；
-    ② 下载到内存 / 临时目录（270 KB 左右，几秒）；
-    ③ **校验**：zip 里不许有绝对路径或 `..`；顶层只能有一个 `plant-vs-plant-vX.Y/`；
-       必须带齐关键文件；解压到临时目录后还要真跑一次 `import engine`；
+    ① 问 Gitee 要公开发行版的最新 tag、完整 zip 和（若有）增量 .patch 地址；
+    ② 匹配当前版本时优先下载增量补丁；补丁基线不符/校验失败就自动回退完整 zip；
+    ③ **校验**：zip 里不许有绝对路径或 `..`；完整包顶层只能有一个 `plant-vs-plant-vX.Y/`；
+       补丁按旧发行树逐文件 SHA-256 校验基线；解压到临时目录后还要做语法/关键文件自检；
     ④ 备份即将被覆盖的旧文件到 `.cache/_backup/v旧_时间戳/`；
-    ⑤ 逐个文件二进制覆盖（bat 是 GBK+CRLF，绝不能重新编码）；
+    ⑤ 逐个文件二进制覆盖（bat 是 GBK+CRLF，绝不能重新编码），按描述/补丁清理旧文件；
     ⑥ 把所在文件夹名里的旧版本号换成新的（只改"本来就叫 ...-vX.Y"的，见五之二）；
     ⑦ 告诉你"重启才生效"。
 
@@ -31,6 +31,7 @@
 """
 
 import errno
+import hashlib
 import io
 import json
 import os
@@ -73,6 +74,29 @@ REQUIRED = ("engine.py", "plants_data.py", "main.py", "webui.py",
 #   ★ 描述文件来自下载包，只认白名单字段 + 安全相对路径，绝不执行里面的任何代码。
 DESCRIPTOR_NAME = "release.json"
 DESCRIPTOR_SCHEMA = 1
+
+# 增量补丁包（.patch，内容仍是 zip）：只带改过/新增的文件 + 删除清单，
+# 用于把已安装的旧版本原地升级到新版本。补丁只是一份“文件树差异”，
+# 不是 git 仓库；基线用发行 zip 的实际字节 SHA-256 校验。
+PATCH_META_NAME = "patch.json"
+PATCH_SCHEMA = 1
+PATCH_FILES_DIR = "files/"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _safe_rel(value, what):
@@ -262,6 +286,37 @@ def _pick_asset(assets, tag):
     return best
 
 
+def _pick_patches(assets, tag):
+    """挑出这个发行版里的增量补丁 asset。
+
+    命名固定为 `plant-vs-plant-v<to>-from-v<from>.patch`（不是 .zip，
+    所以不会被 `_pick_asset` 当成完整包挑走）。返回列表，元素：
+    {from, to, url, size, name}；坏 URL / 非本版本一律跳过。
+    """
+    out = []
+    pat = re.compile(r"^plant-vs-plant-(v?\d+(?:\.\d+)*)-from-(v?\d+(?:\.\d+)*)\.patch$")
+    for a in (assets or []):
+        if not isinstance(a, dict):
+            continue
+        url = (a.get("browser_download_url") or "").strip()
+        name = (a.get("name") or "").strip()
+        if not url or not name or "/archive/" in url or not _url_ok(url):
+            continue
+        m = pat.match(name.lower())
+        if not m:
+            continue
+        to_v, from_v = m.group(1), m.group(2)
+        if tag and ver_key(to_v) != ver_key(tag):
+            continue
+        try:
+            size = int(a.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        out.append({"from": from_v, "to": to_v, "url": url,
+                    "size": size, "name": name})
+    return out
+
+
 def fetch_latest(timeout=15):
     """返回 dict(tag, notes, asset_url, asset_size, err)。
 
@@ -273,7 +328,8 @@ def fetch_latest(timeout=15):
       所以 asset_size 恒为 0，下载时的大小校验只能跳过；
       真正兜底的是"PK 头 + zip 结构 + import 试跑"这三道。
     """
-    out = {"tag": "", "notes": "", "asset_url": "", "asset_size": 0, "err": ""}
+    out = {"tag": "", "notes": "", "asset_url": "", "asset_size": 0,
+           "patches": [], "err": ""}
     req = urllib.request.Request(API_LATEST, headers={
         "User-Agent": "%s/%s" % (UA, read_version() or "?")})
     try:
@@ -306,7 +362,19 @@ def fetch_latest(timeout=15):
         out["asset_size"] = int(best.get("size") or 0)
     except (TypeError, ValueError):
         out["asset_size"] = 0
+    out["patches"] = _pick_patches(data.get("assets"), out["tag"])
     return out
+
+
+def patch_for(info, cur):
+    """从 fetch_latest() 的结果里挑出与当前版本匹配的增量补丁（没有返回 None）。"""
+    if not cur:
+        return None
+    ck = ver_key(cur)
+    for p in (info.get("patches") or []):
+        if ver_key(p.get("from") or "") == ck:
+            return p
+    return None
 
 
 # ======================================================================
@@ -442,6 +510,264 @@ def extract_to(zip_path, dest_dir):
             with zf.open(info) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
     return top
+
+
+def _zip_is_patch(zip_path):
+    """补丁 zip 顶层带 patch.json；完整包没有。"""
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            for n in zf.namelist():
+                norm = n.replace("\\", "/")
+                if norm.endswith("/"):
+                    continue
+                parts = norm.split("/")
+                if len(parts) == 2 and parts[1] == PATCH_META_NAME:
+                    return True
+    except (OSError, zipfile.BadZipFile):
+        return False
+    return False
+
+
+def inspect_patch(zip_path, expect_ver="", expect_from="", base_dir=None):
+    """校验增量补丁 zip，返回 patch 元数据；不合法抛 BadPackage。
+
+    结构（顶层唯一目录）：
+        patch.json
+        files/<相对路径>   # 只包含 files 清单里声明的改动/新增文件
+    patch.json: schema=1, from, to, files{rel: 旧文件 sha256 或 null},
+                remove{rel: 旧文件 sha256}
+    """
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except zipfile.BadZipFile:
+        raise BadPackage("不是有效的补丁 zip 文件")
+
+    with zf:
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        if not names:
+            raise BadPackage("补丁 zip 里一个文件都没有")
+        tops = set()
+        for n in names:
+            norm = n.replace("\\", "/")
+            if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+                raise BadPackage("补丁里有绝对路径：%r" % n)
+            parts = norm.split("/")
+            if any(p == ".." for p in parts):
+                raise BadPackage("补丁里有跳出目录的路径：%r" % n)
+            if not parts[0]:
+                raise BadPackage("补丁里有奇怪的路径：%r" % n)
+            tops.add(parts[0])
+        if len(tops) != 1:
+            raise BadPackage("补丁 zip 顶层应该唯一一个目录，实际有 %d 个"
+                             % len(tops))
+        top = tops.pop()
+
+        rels = {}
+        for n in names:
+            norm = n.replace("\\", "/")
+            rel = norm[len(top) + 1:] if norm.startswith(top + "/") else ""
+            if not rel:
+                continue
+            if rel in rels:
+                raise BadPackage("补丁 zip 里有重复文件：%r" % rel)
+            rels[rel] = n
+        if PATCH_META_NAME not in rels:
+            raise BadPackage("不是补丁包：缺 %s" % PATCH_META_NAME)
+
+        info = zf.getinfo(rels[PATCH_META_NAME])
+        if info.file_size > 64 * 1024:
+            raise BadPackage("patch.json 太大了（上限 64 KB）")
+        try:
+            with zf.open(info) as f:
+                raw = json.loads(f.read().decode("utf-8"))
+        except Exception as exc:                       # noqa: BLE001
+            raise BadPackage("patch.json 读不出来：%s" % exc)
+        if not isinstance(raw, dict):
+            raise BadPackage("patch.json 必须是 JSON 对象")
+        if raw.get("schema") != PATCH_SCHEMA:
+            raise BadPackage("不支持的补丁格式 schema：%r（当前只认识 %d）"
+                             % (raw.get("schema"), PATCH_SCHEMA))
+        from_v, to_v = raw.get("from"), raw.get("to")
+        if not isinstance(from_v, str) or not from_v.strip() \
+                or not isinstance(to_v, str) or not to_v.strip():
+            raise BadPackage("patch.json 缺少 from / to 版本")
+        from_v, to_v = from_v.strip(), to_v.strip()
+        if expect_ver and ver_key(to_v) != ver_key(expect_ver):
+            raise BadPackage("补丁目标版本是 %r，和发行版 %r 对不上"
+                             % (to_v, expect_ver))
+        if expect_from and ver_key(from_v) != ver_key(expect_from):
+            raise BadPackage("补丁起始版本是 %r，和当前安装 %r 对不上"
+                             % (from_v, expect_from))
+
+        files_raw = raw.get("files")
+        remove_raw = raw.get("remove", {})
+        base_raw = raw.get("base", {})
+        if not isinstance(files_raw, dict) or not files_raw:
+            raise BadPackage("patch.json 缺少 files")
+        if not isinstance(remove_raw, dict):
+            raise BadPackage("patch.json 的 remove 必须是对象")
+        if not isinstance(base_raw, dict):
+            raise BadPackage("patch.json 的 base 必须是对象")
+
+        def _check_rel(key, what):
+            if not isinstance(key, str):
+                raise BadPackage("%s 的路径必须是字符串" % what)
+            rel = _safe_rel(key, what)
+            if rel != key.replace("\\", "/"):
+                raise BadPackage("%s 的路径未规范化：%r" % (what, key))
+            first = rel.split("/")[0]
+            if first in (".userdata", ".cache", ".git"):
+                raise BadPackage("%s 不能碰用户/缓存目录：%s" % (what, rel))
+            return rel
+
+        files = {}
+        for k, v in files_raw.items():
+            rel = _check_rel(k, "patch.json files")
+            if v is not None and not (isinstance(v, str) and _SHA256_RE.match(v)):
+                raise BadPackage("patch.json 的旧文件哈希不合法：%s" % rel)
+            if rel in files:
+                raise BadPackage("patch.json 的 files 有重复路径：%s" % rel)
+            files[rel] = v
+        remove = {}
+        for k, v in remove_raw.items():
+            rel = _check_rel(k, "patch.json remove")
+            if not (isinstance(v, str) and _SHA256_RE.match(v)):
+                raise BadPackage("patch.json 的删除项哈希不合法：%s" % rel)
+            if rel in files:
+                raise BadPackage("patch.json 里同一路径又改又删：%s" % rel)
+            remove[rel] = v
+        base = {}
+        for k, v in base_raw.items():
+            rel = _check_rel(k, "patch.json base")
+            if not (isinstance(v, str) and _SHA256_RE.match(v)):
+                raise BadPackage("patch.json 的基线哈希不合法：%s" % rel)
+            base[rel] = v
+        for rel, old_hash in files.items():
+            if old_hash is not None and base.get(rel) != old_hash:
+                raise BadPackage("patch.json 的 files / base 基线不一致：%s" % rel)
+        for rel, old_hash in remove.items():
+            if base.get(rel) != old_hash:
+                raise BadPackage("patch.json 的 remove / base 基线不一致：%s" % rel)
+        if "VERSION" not in files:
+            raise BadPackage("补丁必须包含 VERSION 的更新")
+
+        payload = {}
+        for rel, zname in rels.items():
+            if rel == PATCH_META_NAME:
+                continue
+            if not rel.startswith(PATCH_FILES_DIR):
+                raise BadPackage("补丁里有未声明文件：%r" % rel)
+            prel = rel[len(PATCH_FILES_DIR):]
+            prel = _safe_rel(prel, "补丁 payload 路径")
+            if prel not in files:
+                raise BadPackage("补丁 payload 多出未声明文件：%r" % prel)
+            if prel in payload:
+                raise BadPackage("补丁 payload 有重复路径：%s" % prel)
+            payload[prel] = zname
+        missing = sorted(set(files) - set(payload))
+        if missing:
+            raise BadPackage("补丁 payload 缺这些文件：%s" % "、".join(missing))
+
+        if DESCRIPTOR_NAME in files:
+            try:
+                desc_raw = zf.read(payload[DESCRIPTOR_NAME]).decode("utf-8")
+                desc = _norm_descriptor(json.loads(desc_raw))
+            except BadPackage:
+                raise
+            except Exception as exc:                   # noqa: BLE001
+                raise BadPackage("补丁里的 release.json 读不出来：%s" % exc)
+        else:
+            # 这一版和新版的布局描述完全一样：不用把 release.json 再塞进补丁，
+            # 但必须能从当前安装目录读到旧描述并用同一套白名单校验。
+            desc = None
+            dp = os.path.join(base_dir or "", DESCRIPTOR_NAME)
+            if base_dir and os.path.isfile(dp):
+                try:
+                    with open(dp, "rb") as fp:
+                        desc = _norm_descriptor(json.loads(fp.read().decode("utf-8")))
+                except BadPackage:
+                    raise
+                except Exception as exc:               # noqa: BLE001
+                    raise BadPackage("当前目录的 release.json 读不出来：%s" % exc)
+            if desc is None:
+                raise BadPackage("补丁没有 release.json，当前目录也没有可用的旧描述")
+        try:
+            got_ver = zf.read(payload["VERSION"]).decode("utf-8", "replace").strip()
+        except Exception as exc:                       # noqa: BLE001
+            raise BadPackage("补丁里的 VERSION 读不出来：%s" % exc)
+        if ver_key(got_ver) != ver_key(to_v):
+            raise BadPackage("补丁里的 VERSION 是 %r，和 to=%r 对不上"
+                             % (got_ver, to_v))
+
+    return {"top": top, "from": from_v, "to": to_v, "files": files,
+            "remove": remove, "base": base, "desc": desc, "entries": payload}
+
+
+def _patch_check_base(base, meta):
+    """校验当前安装目录确实是补丁的起点版本，且旧发行树逐文件字节一致。"""
+    cur = read_version(base)
+    if not cur or ver_key(cur) != ver_key(meta["from"]):
+        raise BadPackage("补丁起始版本是 %s，当前安装是 %s"
+                         % (meta["from"], cur or "（读不到 VERSION）"))
+    for rel, old_hash in meta["base"].items():
+        path = os.path.join(base, *rel.split("/"))
+        if not os.path.isfile(path):
+            raise BadPackage("补丁基线不符：当前缺少旧文件 %s" % rel)
+        if _sha256_file(path) != old_hash:
+            raise BadPackage("补丁基线不符：%s 已被改动，不能用增量补丁" % rel)
+    for rel, old_hash in meta["files"].items():
+        if old_hash is not None:
+            continue
+        path = os.path.join(base, *rel.split("/"))
+        if os.path.exists(path):
+            raise BadPackage("补丁基线不符：%s 原本不存在，但当前目录已有" % rel)
+
+
+def _extract_patch_payload(zip_path, meta, stage):
+    """只解压补丁声明过的 payload 文件到 stage/<相对路径>。"""
+    with zipfile.ZipFile(zip_path) as zf:
+        for rel, zname in meta["entries"].items():
+            target = os.path.join(stage, *rel.split("/"))
+            if not os.path.abspath(target).startswith(os.path.abspath(stage) + os.sep):
+                raise BadPackage("补丁解压路径越界：%r" % rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(zname) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _check_patch_stage(stage, base, meta):
+    """不碰正式目录，检查补丁应用后的关键文件与改动 .py 的语法。"""
+    desc = meta["desc"]
+
+    def _present(rel):
+        if rel in meta["remove"]:
+            return False
+        if rel in meta["files"]:
+            return os.path.isfile(os.path.join(stage, *rel.split("/")))
+        return os.path.isfile(os.path.join(base, *rel.split("/")))
+
+    missing = []
+    for rel in list(desc["required"]) + [desc["entry"]]:
+        if rel not in missing and not _present(rel):
+            missing.append(rel)
+    if missing:
+        raise BadPackage("补丁应用后缺关键文件：%s" % "、".join(missing))
+
+    bad = []
+    n = 0
+    for rel in meta["files"]:
+        if not rel.endswith(".py"):
+            continue
+        path = os.path.join(stage, *rel.split("/"))
+        n += 1
+        try:
+            with open(path, "rb") as fp:
+                compile(fp.read(), path, "exec")
+        except SyntaxError as exc:
+            bad.append("%s: %s" % (rel, exc))
+    if bad:
+        raise BadPackage("补丁里的代码有语法错：\n%s" % "\n".join(bad[:5]))
+    return n
 
 
 def _smoke_compile(dir_path, desc=None):
@@ -615,6 +941,67 @@ def install(binary, base=None, expect_ver="", old_ver=""):
         return _install_locked(binary, base, expect_ver, old_ver)
 
 
+def _apply_plan(base, old_ver, payload, cleanup, desc, top, via):
+    """把一组“目标相对路径 → 暂存源文件”原子地装到 base；失败整体回滚。
+
+    ★ 完整包和增量补丁共用这一层：先写 .pvpnew，再统一替换，最后清理旧文件。
+      任何一步失败都会按备份把已替换的和已删除的都还原。
+    """
+    rel_list = [rel for rel, _src in payload]
+    cleanup = [r for r in cleanup if r not in set(rel_list)]
+    backup_rels = list(rel_list)
+    for rel in cleanup:
+        if rel not in backup_rels:
+            backup_rels.append(rel)
+    backup, n_backup = backup_files(base, backup_rels, old_ver)
+
+    staged = []
+    touched = []
+    removed = []
+    try:
+        # ④ 先全部落到 <目标>.pvpnew —— 正式目录此刻一个字节都没动
+        for rel, src in payload:
+            dst = os.path.join(base, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            tmp = dst + ".pvpnew"
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)       # 上次失败留下的
+                except OSError:
+                    pass
+            # ★ 二进制复制：bat 是 GBK+CRLF，任何"按文本读写"都会把它弄坏
+            shutil.copyfile(src, tmp)
+            staged.append((tmp, dst))
+        # ⑤ 统一替换
+        for tmp, dst in staged:
+            _put(tmp, dst)
+            touched.append(dst)
+        # ⑥ 按包描述/补丁删除清单清理旧文件（已先备份；失败不影响新版本可用）
+        for rel in cleanup:
+            dst = os.path.join(base, *rel.split("/"))
+            if not os.path.isfile(dst):
+                continue
+            try:
+                os.remove(dst)
+                removed.append(rel)
+                touched.append(dst)
+            except OSError:
+                pass
+    except BaseException:
+        for tmp, _dst in staged:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        _rollback(base, backup, touched)
+        raise
+    return {"backup": backup, "backup_files": n_backup,
+            "files": len(staged), "top": top, "via": via,
+            "layout": desc["layout"] if desc else "flat",
+            "entry": desc["entry"] if desc else "webui.py",
+            "removed": removed}
+
+
 def _install_locked(binary, base, expect_ver, old_ver):
     base = base or BASE_DIR
     tmp_parent = os.path.join(base, UPDATE_TMP)
@@ -626,64 +1013,31 @@ def _install_locked(binary, base, expect_ver, old_ver):
         f.write(binary)
 
     try:
+        if _zip_is_patch(zip_path):
+            cur_now = old_ver or read_version(base)
+            meta = inspect_patch(zip_path, expect_ver=expect_ver,
+                                 expect_from=cur_now, base_dir=base)
+            _patch_check_base(base, meta)
+            stage = os.path.join(tmp_root, "stage")
+            _extract_patch_payload(zip_path, meta, stage)
+            _check_patch_stage(stage, base, meta)
+            payload = [(rel, os.path.join(stage, *rel.split("/")))
+                       for rel in sorted(meta["files"])]
+            res = _apply_plan(base, cur_now, payload, sorted(meta["remove"]),
+                              meta["desc"], meta["top"], "patch")
+            res["from"] = meta["from"]
+            res["to"] = meta["to"]
+            return res
+
         top, rels, desc = inspect_package(zip_path, expect_ver)
         stage = os.path.join(tmp_root, "stage")
         extract_to(zip_path, stage)
         smoke_import(os.path.join(stage, top), desc=desc)
 
-        rel_list = [rel for _, rel in rels]
         cleanup = list(desc["cleanup"]) if desc else []
-        backup_rels = list(rel_list)
-        for rel in cleanup:
-            if rel not in backup_rels:
-                backup_rels.append(rel)
-        backup, n_backup = backup_files(base, backup_rels, old_ver)
-
-        # ④ 先全部落到 <目标>.pvpnew —— 正式目录此刻一个字节都没动
-        staged = []
-        replaced = []
-        removed = []
-        try:
-            for _name, rel in rels:
-                src = os.path.join(stage, top, *rel.split("/"))
-                dst = os.path.join(base, *rel.split("/"))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                tmp = dst + ".pvpnew"
-                if os.path.exists(tmp):
-                    try:
-                        os.remove(tmp)       # 上次失败留下的
-                    except OSError:
-                        pass
-                # ★ 二进制复制：bat 是 GBK+CRLF，任何"按文本读写"都会把它弄坏
-                shutil.copyfile(src, tmp)
-                staged.append((tmp, dst))
-            # ⑤ 统一替换
-            for tmp, dst in staged:
-                _put(tmp, dst)
-                replaced.append(dst)
-            # ⑥ 按包描述清理旧布局残留（已先备份；失败不影响新版本可用）
-            for rel in cleanup:
-                dst = os.path.join(base, *rel.split("/"))
-                if not os.path.isfile(dst):
-                    continue
-                try:
-                    os.remove(dst)
-                    removed.append(rel)
-                except OSError:
-                    pass
-        except BaseException:
-            for tmp, _dst in staged:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-            _rollback(base, backup, replaced)
-            raise
-        return {"backup": backup, "backup_files": n_backup,
-                "files": len(staged), "top": top,
-                "layout": desc["layout"] if desc else "flat",
-                "entry": desc["entry"] if desc else "webui.py",
-                "removed": removed}
+        payload = [(rel, os.path.join(stage, top, *rel.split("/")))
+                   for _, rel in rels]
+        return _apply_plan(base, old_ver, payload, cleanup, desc, top, "full")
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
         # 父目录空了就收掉（留着也不影响，但"更新完什么都不剩"更好排查）
@@ -819,8 +1173,8 @@ USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版
     python updater.py --dry-run    只下载 + 校验，绝不覆盖
     python updater.py -h / --help  看这段说明
 
-它只覆盖 zip 里真实存在的那些文件：.userdata/、dist/、.cache/ 一律不碰。
-装完必须关掉程序重新打开 —— 现在跑的仍然是旧代码。
+它只覆盖 zip / 补丁里真实存在的那些文件：.userdata/、dist/、.cache/ 一律不碰。
+完整包装完必须关掉程序重新打开（或壳里停全部服务）—— 现在跑的仍然是旧代码。
 """
 
 
@@ -831,6 +1185,8 @@ def dry_run(binary, tag, base=None):
     和另一个进程的 install()（它用 `run-xxxx/` 子目录）并发时，会把对方正在
     使用的暂存目录一起删掉 → PermissionError / 装半包。现在和 install() 一样：
     每次 `mkdtemp(prefix="dry-", dir=tmp_parent)`，只删自己这个子目录。
+    ★ 支持完整包与增量补丁：补丁需要按当前 base 的 VERSION/旧文件哈希校验基线，
+      仍然一个字节都不写正式目录。
     """
     base = base or BASE_DIR
     tmp_parent = os.path.join(base, UPDATE_TMP)
@@ -840,12 +1196,63 @@ def dry_run(binary, tag, base=None):
         p = os.path.join(tmp, "dry.zip")
         with open(p, "wb") as f:
             f.write(binary)
+        if _zip_is_patch(p):
+            cur_now = read_version(base)
+            meta = inspect_patch(p, expect_ver=tag, expect_from=cur_now, base_dir=base)
+            _patch_check_base(base, meta)
+            stage = os.path.join(tmp, "stage")
+            _extract_patch_payload(p, meta, stage)
+            _check_patch_stage(stage, base, meta)
+            return "patch"
         top, rels, desc = inspect_package(p, tag)
         stage = os.path.join(tmp, "stage")
         extract_to(p, stage)
         smoke_import(os.path.join(stage, top), desc=desc)
+        return "full"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install_update(info, base=None, cur="", progress=None, dry=False):
+    """按 fetch_latest() 结果安装：优先匹配当前版本的增量补丁，失败自动回退完整包。
+
+    返回 install() 的结果（附 via / fallback / patch_err）；dry=True 时只校验，
+    返回 dict(dry=True, via, fallback, patch_err, bytes)。
+    """
+    base = base or BASE_DIR
+    cur = cur or read_version(base)
+    tag = (info.get("tag") or "").strip()
+    patch = patch_for(info, cur)
+    patch_err = ""
+    if patch:
+        try:
+            binary = download(patch["url"], progress=progress,
+                              expect_size=patch.get("size") or 0)
+            if dry:
+                dry_run(binary, tag, base=base)
+                return {"dry": True, "via": "patch", "fallback": False,
+                        "patch_err": "", "bytes": len(binary)}
+            res = install(binary, base=base, expect_ver=tag, old_ver=cur)
+            res["via"] = "patch"
+            res["fallback"] = False
+            res["patch_err"] = ""
+            return res
+        except Exception as exc:                       # noqa: BLE001
+            patch_err = "%s: %s" % (type(exc).__name__, exc)
+
+    if not info.get("asset_url"):
+        raise BadPackage("这个发行版没有附带完整 zip，且没有可用增量补丁")
+    binary = download(info["asset_url"], progress=progress,
+                      expect_size=info.get("asset_size") or 0)
+    if dry:
+        dry_run(binary, tag, base=base)
+        return {"dry": True, "via": "full", "fallback": bool(patch_err),
+                "patch_err": patch_err, "bytes": len(binary)}
+    res = install(binary, base=base, expect_ver=tag, old_ver=cur)
+    res["via"] = "full"
+    res["fallback"] = bool(patch_err)
+    res["patch_err"] = patch_err
+    return res
 
 
 def main(argv=None):
@@ -892,19 +1299,24 @@ def main(argv=None):
             return 3
 
     try:
-        print("\n下载 %s …" % info["asset_url"])
-        binary = download(info["asset_url"], progress=_progress,
-                          expect_size=info["asset_size"])
-        print("\n  下载完成：%d 字节" % len(binary))
-
+        src = patch_for(info, cur)
+        print("\n下载 %s（%s）…" % (
+            src["url"] if src else info["asset_url"],
+            "增量补丁" if src else "完整包"))
+        r = install_update(info, cur=cur, progress=_progress, dry=dry)
+        print("\n  下载/校验/安装完成")
         if dry:
             # 只校验，不覆盖；临时目录独立，别碰并发 install 的暂存目录
-            dry_run(binary, info["tag"])
-            print("校验通过（--dry-run：没有覆盖任何文件）。")
+            if r.get("fallback"):
+                print("  （增量补丁不可用，已改用完整包：%s）" % r["patch_err"])
+            print("校验通过（%s；--dry-run：没有覆盖任何文件）。"
+                  % ("增量补丁" if r.get("via") == "patch" else "完整包"))
             return 0
 
-        print("校验 + 备份 + 安装 …")
-        r = install(binary, expect_ver=info["tag"], old_ver=cur)
+        if r.get("fallback"):
+            print("  （增量补丁不可用，已回退完整包：%s）" % r["patch_err"])
+        print("  本次方式：%s"
+              % ("增量补丁" if r.get("via") == "patch" else "完整包"))
         print("  覆盖 %d 个文件（备份 %d 个 → %s）"
               % (r["files"], r["backup_files"], r["backup"]))
         print("\n已更新到 %s。" % info["tag"])

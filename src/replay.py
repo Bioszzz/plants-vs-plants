@@ -26,6 +26,7 @@ import io
 import json
 import os
 import random
+import secrets
 import sys
 import time
 
@@ -280,24 +281,80 @@ def truncate_record(game, target):
     return data
 
 
-def save_to_library(data):
-    """把一份录像存进 `.userdata/对局录像/`，返回文件名（不含目录）。
+def safe_room_id(raw):
+    """房间目录名验证：只能是单层目录名，绝不允许带路径分隔符 / 盘符 / ..。"""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 80:
+        return None
+    if any(ch in s for ch in ("/", "\\", ":")) or s in (".", ".."):
+        return None
+    if any(ord(ch) < 32 for ch in s):
+        return None
+    return s
 
-    ★ 为什么不用浏览器下载：玩家的下载目录里堆一堆
-      `对局录像_20261115_2248.json`，想重放还得自己拼相对路径。
-      直接落到项目的 .userdata/对局录像/ 里，`python replay.py` 不带参数就能放最新那份。
+
+def new_room_id(label="房间", tag=None):
+    """生成一次开房会话的文件夹名：`时间_标签_短tag`。"""
+    if not isinstance(tag, str) or not tag:
+        tag = secrets.token_hex(3)
+    raw = str(label or "房间")
+    safe = "".join(ch for ch in raw if ch.isalnum() or ch in ("-", "_"))
+    safe = safe.strip("-_")[:12] or "房间"
+    return "%s_%s_%s" % (time.strftime("%Y%m%d_%H%M%S"), safe, tag)
+
+
+def room_meta(data, room_id=None, room_label=None, game_no=None, extra=None):
+    """给录像 / head 补房间元数据，返回新 dict（不改原对象，录像格式仍兼容）。"""
+    d = dict(data or {})
+    rid = safe_room_id(room_id)
+    if rid:
+        d["room_id"] = rid
+    if isinstance(room_label, str) and room_label.strip():
+        d["room_label"] = room_label.strip()
+    if isinstance(game_no, int) and game_no > 0:
+        d["game_no"] = game_no
+    if isinstance(extra, dict):
+        d.update(extra)
+    return d
+
+
+def save_to_library(data):
+    """把一份录像存进 `.userdata/对局录像/`，返回相对 REPLAY_DIR 的路径（用 `/`）。
+
+    ★ 有 room_id（新房主/客户端录像）→ 存进 `.userdata/对局录像/<room_id>/`，
+      文件名带 `第NN局_`；没有 room_id（旧录像 / 旧导出）→ 还是平铺旧规则。
+      这样旧录像留在根目录继续能读，新录像按房间分文件夹，重赛归同一间。
     """
+    if not isinstance(data, dict):
+        data = {}
     if not os.path.isdir(REPLAY_DIR):
         os.makedirs(REPLAY_DIR)
+    rid = safe_room_id(data.get("room_id"))
+    if rid:
+        data = dict(data)
+        data["room_id"] = rid
+        d = os.path.join(REPLAY_DIR, rid)
+        if not os.path.isdir(d):
+            os.makedirs(d)
+    else:
+        d = REPLAY_DIR
     n = int(data.get("players") or 0)
-    base = "%s_%d人局" % (time.strftime("%Y%m%d_%H%M%S"), n)
-    path = os.path.join(REPLAY_DIR, base + ".json")
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    gno = data.get("game_no")
+    if rid and isinstance(gno, int) and gno > 0:
+        base = "第%02d局_%s_%d人局" % (gno, ts, n)
+    else:
+        base = "%s_%d人局" % (ts, n)
+    path = os.path.join(d, base + ".json")
     k = 2
     while os.path.exists(path):
-        path = os.path.join(REPLAY_DIR, "%s-%d.json" % (base, k))
+        path = os.path.join(d, "%s-%d.json" % (base, k))
         k += 1
     save(data, path)
-    return os.path.basename(path)
+    fn = os.path.basename(path)
+    return (rid + "/" + fn) if rid else fn
 
 
 # ----------------------------------------------------------
@@ -315,34 +372,91 @@ def is_live_replay(name):
       房主  进行中_<tag>.json
       客户端 客户端_进行中_<tag>.json
     旧版的精确名 进行中.json / 客户端_进行中.json 仍然认，兼容老文件。
+    【2026-12-20】新录像在房间子目录里：房主 `房间/进行中.json`、客户端
+      `房间/客户端_进行中_<tag>.json` —— 先只看文件名（basename）再判断。
     """
-    return (name == "进行中.json" or name.startswith("进行中_")
-            or name == "客户端_进行中.json" or name.startswith("客户端_进行中_"))
+    base = str(name).replace("\\", "/").rsplit("/", 1)[-1]
+    return (base == "进行中.json" or base.startswith("进行中_")
+            or base == "客户端_进行中.json" or base.startswith("客户端_进行中_"))
+
+
+def _scan_flat_json(d, prefix, out):
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        if not n.lower().endswith(".json"):
+            continue
+        p = os.path.join(d, n)
+        if not os.path.isfile(p):
+            continue
+        rel = (prefix + "/" + n) if prefix else n
+        if any(p == q[2] for q in out):
+            continue
+        out.append((os.path.getmtime(p), rel, p))
 
 
 def find_replays():
-    """列出可重放的录像：[(mtime, 文件名, 完整路径)]，新的在前。
+    """列出可重放的录像：[(mtime, 相对路径, 完整路径)]，新的在前。
 
+    扫描两层：`.userdata/对局录像/` 根目录（旧平铺录像）与每个房间子目录
+    （`<room_id>/`）；跳过 `_` / `.` 开头的目录（如 `_测试样例/`）。
     「进行中」的自动存档也算 —— 它是当前进度，照样能重放到断点；
     但无参"重放最新一局"会优先挑已完成的（见 main）。
     """
     out = []
-    for d in (REPLAY_DIR, os.path.dirname(os.path.abspath(__file__))):
-        if not os.path.isdir(d):
-            continue
-        for n in os.listdir(d):
-            if not n.lower().endswith(".json"):
+    if os.path.isdir(REPLAY_DIR):
+        _scan_flat_json(REPLAY_DIR, "", out)
+        try:
+            subs = os.listdir(REPLAY_DIR)
+        except OSError:
+            subs = []
+        for n in subs:
+            if n.startswith("_") or n.startswith("."):
                 continue
-            p = os.path.join(d, n)
+            sub = os.path.join(REPLAY_DIR, n)
+            if not os.path.isdir(sub):
+                continue
+            rid = safe_room_id(n)
+            if not rid:
+                continue
+            _scan_flat_json(sub, rid, out)
+    root = os.path.dirname(os.path.abspath(__file__))
+    if os.path.isdir(root):
+        try:
+            roots = os.listdir(root)
+        except OSError:
+            roots = []
+        for n in roots:
+            if not n.lower().endswith(".json") or not n.startswith("对局录像"):
+                continue
+            p = os.path.join(root, n)
             if not os.path.isfile(p):
                 continue
-            if d != REPLAY_DIR and not n.startswith("对局录像"):
-                continue        # 项目根目录只认自己导出来的那些
             if any(p == q[2] for q in out):
                 continue
             out.append((os.path.getmtime(p), n, p))
-    out.sort(reverse=True)
+    out.sort(key=lambda x: x[0], reverse=True)
     return out
+
+
+def _safe_rel_arg(raw):
+    """safe=True 的录像参数：文件名/片段，或「房间目录/文件名」一层相对路径。"""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 120:
+        return None
+    if "\\" in s or ":" in s or s.startswith("/") or s.endswith("/") or "//" in s:
+        return None
+    parts = s.split("/")
+    if len(parts) > 2:
+        return None
+    for p in parts:
+        if not p or p in (".", "..") or any(ord(ch) < 32 for ch in p):
+            return None
+    return s
 
 
 def resolve_path(arg, safe=False):
@@ -350,20 +464,21 @@ def resolve_path(arg, safe=False):
 
     依次尝试：原样路径 → 加 .json → 在 .userdata/对局录像/ 里找 → 按片段模糊匹配（新的优先）。
     返回 (路径, None) 或 (None, 错误说明)。
-    ★ safe=True 时只认录像文件名/片段（网页接口用），不接受任意本机路径。
+    ★ safe=True 时只认录像相对路径/片段（网页接口用），不接受任意本机路径；
+      允许一层「房间目录/文件名」，但仍拒绝盘符、`..`、反斜杠和更深的路径。
     """
     if safe:
-        arg = arg.strip() if isinstance(arg, str) else ""
-        if (not arg or len(arg) > 120
-                or any(ch in arg for ch in ("/", "\\", ":"))
-                or arg in (".", "..")):
+        s = _safe_rel_arg(arg)
+        if s is None:
             return None, "只填录像文件名或片段，不能带路径"
-        hits = [x for x in find_replays() if arg in x[1]]
+        items = find_replays()
+        exact = [x for x in items if x[1] == s]
+        hits = exact or [x for x in items if s in x[1]]
         if len(hits) == 1:
             return hits[0][2], None
         if hits:
             return hits[0][2], "匹配到 %d 个，用了最新的：%s" % (len(hits), hits[0][1])
-        return None, "找不到录像：%s" % arg
+        return None, "找不到录像：%s" % s
     if os.path.isfile(arg):
         return os.path.abspath(arg), None
     if os.path.isfile(arg + ".json"):
@@ -387,10 +502,16 @@ def print_list():
         print(".userdata/对局录像/ 里还没有录像（打一局就会自动存一份）")
         return
     print(".userdata/对局录像/（新的在前，共 %d 份）：" % len(items))
+    last_room = None
     for i, (mt, name, path) in enumerate(items, 1):
+        room = name.split("/", 1)[0] if "/" in name else None
+        if room != last_room:
+            print("\n[%s]" % (room or "旧录像（根目录）"))
+            last_room = room
+        shown = name.split("/", 1)[1] if room else name
         size = os.path.getsize(path)
-        print("  %2d. %-38s %6.1f KB  %s"
-              % (i, name, size / 1024.0,
+        print("  %2d. %-46s %6.1f KB  %s"
+              % (i, shown, size / 1024.0,
                  time.strftime("%m-%d %H:%M", time.localtime(mt))))
 
 

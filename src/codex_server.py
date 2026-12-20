@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler
 
 import codex_text
 import httpguard
+import paths
 import webui
 
 # 【v0.76】编辑后端是【可选模块】：文件不在就只有只读图鉴。
@@ -97,6 +98,9 @@ class CodexHandler(BaseHTTPRequestHandler):
             if codex_edit is None:
                 return self._json({"editable": False})
             return self._json(codex_edit.state())
+        if path == "/api/skin":
+            # 桌面壳业务页初始化脚本同步读当前皮肤（防换肤后刷新回退到旧皮肤）
+            return self._json({"skin": paths.desktop_skin()})
         if path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()

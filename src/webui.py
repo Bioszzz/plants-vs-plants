@@ -316,16 +316,15 @@ def install_update():
         if not info["asset_url"]:
             return {"ok": False, "err": "这个发行版没有附带 zip"}
         try:
-            binary = updater.download(info["asset_url"],
-                                      expect_size=info["asset_size"])
-            res = updater.install(binary, base=BASE_DIR,
-                                  expect_ver=info["tag"], old_ver=cur)
+            res = updater.install_update(info, base=BASE_DIR, cur=cur)
         except updater.BadPackage as exc:
             return {"ok": False, "err": "包不能用：%s" % exc}
         except Exception as exc:
             return {"ok": False, "err": "%s: %s" % (type(exc).__name__, exc)}
         return {"ok": True, "from": cur, "to": info["tag"],
                 "backup": res["backup"], "files": res["files"],
+                "via": res.get("via", "full"),
+                "fallback": bool(res.get("fallback")),
                 # ★ 当前进程跑的还是旧代码 —— 不重启的话，界面是新版静态文件、
                 #   后端是旧逻辑，两边协议一旦有差异就是最难查的那种错。
                 "need_restart": True}
@@ -655,20 +654,45 @@ class Mirror:
         data = self._snapshot()
         if not data:
             return None
+        import replay as _replay
         d = paths.REPLAY_DIR
         try:
             if not os.path.isdir(d):
                 os.makedirs(d)
-            if running:
-                nm = self._running_replay
+            rid = _replay.safe_room_id(data.get("room_id"))
+            if rid:
+                target = os.path.join(d, rid)
+                if not os.path.isdir(target):
+                    os.makedirs(target)
+                running_rel = (rid + "/客户端_进行中_%s.json" % self._replay_tag)
             else:
-                nm = "客户端_%s_%d人局_%s.json" % (
-                    time.strftime("%Y%m%d_%H%M%S"), int(data.get("players") or 0),
-                    self._replay_tag)
-            with open(os.path.join(d, nm), "w", encoding="utf-8", newline="\n") as f:
+                target = d
+                running_rel = "客户端_进行中_%s.json" % self._replay_tag
+            self._running_replay = running_rel
+            if running:
+                nm = running_rel
+                full = os.path.join(d, nm)
+            else:
+                ts = time.strftime("%Y%m%d_%H%M%S")
+                n = int(data.get("players") or 0)
+                gno = data.get("game_no")
+                if rid and isinstance(gno, int) and gno > 0:
+                    base = "客户端_第%02d局_%s_%d人局_%s" % (
+                        gno, ts, n, self._replay_tag)
+                else:
+                    base = "客户端_%s_%d人局_%s" % (ts, n, self._replay_tag)
+                fn = base + ".json"
+                full = os.path.join(target, fn)
+                k = 2
+                while os.path.exists(full):
+                    fn = "%s-%d.json" % (base, k)
+                    full = os.path.join(target, fn)
+                    k += 1
+                nm = (rid + "/" + fn) if rid else fn
+            with open(full, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
             if not running:
-                busy = os.path.join(d, self._running_replay)
+                busy = os.path.join(d, running_rel)
                 if os.path.isfile(busy):
                     os.remove(busy)
             return nm
@@ -1152,6 +1176,9 @@ class Handler(BaseHTTPRequestHandler):
             # 【2026-12-02】选项缓存落 .cache/options.json（取代 localStorage）。
             ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
             return self._json({"ok": True, "data": paths.load_options(ns)})
+        if path == "/api/skin":
+            # 桌面壳业务页初始化脚本同步读当前皮肤（防换肤后刷新回退到建窗时的旧皮肤）
+            return self._json({"skin": paths.desktop_skin()})
         if path == "/api/update-check":
             return self._json(update_check())
         if path == "/api/names":

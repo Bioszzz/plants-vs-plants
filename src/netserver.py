@@ -43,9 +43,9 @@ import httpguard
 import netinfo
 import netproto
 import paths
-from bots import BotController
+from bots import make_bot, normalize_bot_level, bot_levels, DEFAULT_BOT_LEVEL
 from engine import Controller, Game, Observer, PENDING, UndoRequest, RedoRequest
-from replay import HybridController, ReplayError
+from replay import (HybridController, ReplayError, new_room_id, room_meta)
 from plants_data import (DEFAULT_RULES, normalize_rules, describe_rules,
                          rule_options)
 
@@ -381,7 +381,7 @@ class ConsoleBus:
         self.push({"type": "msg", "text": text})
 
 
-def head_payload(game):
+def head_payload(game, room=None):
     """【v0.77.1】这一局的"头"：人数 / 名字 / 种子 / 规则 / 牌库 + **已有的答案**。
 
     ★★ 为什么必须带 answers —— v0.76 这里把 answers 清成了 []，于是：
@@ -403,6 +403,11 @@ def head_payload(game):
         return None
     head = dict(data)
     head["answers"] = [dict(r) for r in (data.get("answers") or [])]
+    if room is not None:
+        try:
+            head = room.stamp_replay(head)
+        except Exception:      # noqa: BLE001 —— 房间元数据失败不能拦着开局
+            pass
     return head
 
 
@@ -427,13 +432,15 @@ class Room:
       "已开局"，然后永远等不到人 —— 错误藏在后台线程里，最难查。
     """
 
-    def __init__(self, bus, host_ip="127.0.0.1"):
+    def __init__(self, bus, host_ip="127.0.0.1", room_label="房间"):
         self.bus = bus
         self.host_ip = host_ip
+        self._room_label = str(room_label or "房间").strip() or "房间"
         self._lock = threading.Lock()
         self.state = "idle"
         self.total = 2
         self.bots = 0
+        self.bot_level = DEFAULT_BOT_LEVEL   # 人机强度：初级 / 随机（bots.py）
         self.start_seeds = 0
         # 【v0.43】游戏端口的默认值 = 控制台端口 + 1（main() 起了控制台后回填）。
         #   旧默认 8080 与控制台的 8090 并列摆着，房主一眼看着"不一致"；
@@ -459,7 +466,10 @@ class Room:
         #   以前固定叫 进行中.json，先结束的一局会把另一局正在写的覆盖/删掉。
         #   每个 Room 一个短标签；局末只删自己那一份。
         self._replay_tag = secrets.token_hex(3)
-        self._running_replay = "进行中_%s.json" % self._replay_tag
+        # 【2026-12-20】一次开房（一个 Room 生命周期）一个子文件夹；「再来一局」
+        #   仍然写进同一间，方便按房间看录像 / 算胜率。时间 + 来源 + tag 防同秒撞名。
+        self.room_id = new_room_id(self._room_label, self._replay_tag)
+        self._running_replay = self.room_id + "/进行中.json"
         # ================= 【v0.63】重赛（服务端不退出）=================
         # 用户 2026-10-23："这个后面的是一个需求……'再来一局'时，需要重启服务器，
         #   这其实是很麻烦的，再来一局干脆就不要重启服务器，保留名字，座位等等
@@ -554,6 +564,27 @@ class Room:
             self.last_summary = self.history[-1] if self.history else ""
 
     # ---------- 【v0.76】对局录像 ----------
+    def _current_game_no(self):
+        """当前这局在房间里的序号（1 起）：已正常结束取 games，否则取下一局编号。"""
+        with self._lock:
+            st, games, err = self.state, self.games, self.error
+        if st == "ended" and not err and games > 0:
+            return games
+        return games + 1
+
+    def stamp_replay(self, data, game_no=None, aborted=False):
+        """给录像 / head 补本房间的元数据（调用方负责 copy，不改原 dict）。"""
+        if not isinstance(data, dict):
+            return data
+        extra = {"aborted": True} if aborted else None
+        return room_meta(
+            data,
+            room_id=self.room_id,
+            room_label=self._room_label,
+            game_no=self._current_game_no() if game_no is None else game_no,
+            extra=extra,
+        )
+
     def _send_head_to(self, c):
         """【v0.83.4】给【单个】客户端补发当前 head（中途开启友好/录像时用）。
 
@@ -565,7 +596,7 @@ class Room:
             g = self.game
         if g is None:
             return
-        head = head_payload(g)
+        head = head_payload(g, self)
         if not head:
             return
         try:
@@ -583,7 +614,7 @@ class Room:
           【用这一份替换掉本地累积的答案】。别清成空表：清掉之后本地是从
           第 0 回合重算的，而服务端已经从回退点接着跑了。
         """
-        head = head_payload(game)
+        head = head_payload(game, self)
         if not head:
             return
         with self._lock:
@@ -621,13 +652,14 @@ class Room:
             except (OSError, ConnectionError):
                 pass
 
-    def _save_replay(self, game, running=False):
-        """把这一局的录像写到 `.userdata/对局录像/`，返回文件名（失败返回 None）。
+    def _save_replay(self, game, running=False, aborted=False):
+        """把这一局的录像写到 `.userdata/对局录像/<room_id>/`，返回相对路径（失败返回 None）。
 
-        running=False（局末）：写 `20261115_2050_2人局_<tag>.json`，并删掉自己的「进行中_<tag>.json」。
-        running=True （每回合）：覆盖写 `进行中_<tag>.json`，**不播报**。
-        ★ 为什么每局一个 tag：同机多开两个房主/两个本地客户端时，固定的
-          「进行中.json」会被两边互相覆盖；先结束的一局还会把另一局正在写的删掉。
+        running=False（局末）：写 `第NN局_<时间>_<人数>人局.json`（中止加 `_中止`），
+                               并删掉自己房间里的「进行中.json」。
+        running=True （每回合）：覆盖写 `<room_id>/进行中.json`，**不播报**。
+        ★ 为什么每局一个房间子文件夹：同一间「再来一局」都归在一起，按房间看录像
+          / 统计胜率方便；房间目录用时间+来源+短 tag，同机多开不会互相覆盖。
         ★ 为什么要「进行中」：对局中途崩了 / 房主强杀进程，局末那次根本不会执行。
           有了它，最坏情况也只丢最后半回合 —— 而且这份文件本身就能 `replay.py` 重放。
 
@@ -640,19 +672,40 @@ class Room:
             data = game.replay_dict()
             if not data:
                 return None
+            if running:
+                gno = self.games + 1
+                data = self.stamp_replay(data, game_no=gno)
+            else:
+                gno = (self.games + 1) if aborted else max(1, self.games)
+                data = self.stamp_replay(data, game_no=gno, aborted=aborted)
             d = paths.REPLAY_DIR
             if not os.path.isdir(d):
                 os.makedirs(d)
+            room_dir = os.path.join(d, self.room_id)
+            if not os.path.isdir(room_dir):
+                os.makedirs(room_dir)
             if running:
-                nm = self._running_replay
+                fn = "进行中.json"
+                full = os.path.join(room_dir, fn)
+                nm = self.room_id + "/" + fn
             else:
-                nm = "%s_%d人局_%s.json" % (time.strftime("%Y%m%d_%H%M%S"),
-                                            len(game.players), self._replay_tag)
-            with open(os.path.join(d, nm), "w", encoding="utf-8", newline="\n") as f:
+                ts = time.strftime("%Y%m%d_%H%M%S")
+                base = "第%02d局_%s_%d人局" % (gno, ts, len(game.players))
+                if aborted:
+                    base += "_中止"
+                fn = base + ".json"
+                full = os.path.join(room_dir, fn)
+                k = 2
+                while os.path.exists(full):
+                    fn = "%s-%d.json" % (base, k)
+                    full = os.path.join(room_dir, fn)
+                    k += 1
+                nm = self.room_id + "/" + fn
+            with open(full, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
             if running:
                 return nm
-            # 局末：正式的落好了，把"进行中"那份撤掉（只删自己这一份）
+            # 局末：正式的落好了，把「进行中」那份撤掉（只删自己房间这一份）
             try:
                 os.remove(os.path.join(d, self._running_replay))
             except OSError:
@@ -660,7 +713,7 @@ class Room:
             self.bus.emit("—— 本局录像已保存：.userdata/对局录像/%s（重放：python replay.py %s）——"
                           % (nm, nm))
             return nm
-        except Exception as e:      # noqa: BLE001 —— 录像失败绝不能影响对局本身
+        except Exception as e:       # noqa: BLE001 —— 录像失败绝不能影响对局本身
             print("[录像] 保存失败：%s: %s" % (type(e).__name__, e))
             return None
 
@@ -697,6 +750,8 @@ class Room:
                         "addr": getattr(c, "addr", None)})
             return {"state": self.state,
                     "total": self.total, "bots": self.bots,
+                    "bot_level": self.bot_level,
+                    "bot_levels": bot_levels(),
                     "humans": max(0, self.total - self.bots),
                     "joined": self.joined,
                     "joined_names": joined_names,
@@ -735,7 +790,7 @@ class Room:
 
     # ---------- 保存设置（只改"下次开局"用的参数，不开局）----------
     def set_config(self, total=None, bots=None, start_seeds=None,
-                   game_port=None, rules=None):
+                   game_port=None, rules=None, bot_level=None):
         """【v0.43】房主点「确定（保存设置）」时调用 —— 把参数与规则落到房间上，
         但【不开局】。
 
@@ -752,11 +807,13 @@ class Room:
                 return False, "对局进行中，先「停止」再改设置"
             cur_total, cur_bots = self.total, self.bots
             cur_seeds, cur_port = self.start_seeds, self.game_port
+            cur_bot_level = self.bot_level
         total = cur_total if total is None else _as_int(total, cur_total)
         bots = cur_bots if bots is None else _as_int(bots, cur_bots)
         start_seeds = cur_seeds if start_seeds is None else _as_int(start_seeds, cur_seeds)
         game_port = cur_port if game_port is None else _as_int(game_port, cur_port)
         rules = normalize_rules(rules)
+        bot_level = cur_bot_level if bot_level is None else normalize_bot_level(bot_level)
         if total < 2:
             return False, "人数至少 2 人"
         if bots < 0 or bots > total:
@@ -769,13 +826,14 @@ class Room:
             self.total, self.bots = total, bots
             self.start_seeds, self.game_port = start_seeds, game_port
             self.rules = rules
+            self.bot_level = bot_level
             self.error = ""
         self._emit()
         return True, None
 
     # ---------- 开局 ----------
     def start(self, total=2, bots=0, start_seeds=0, game_port=8080, rules=None,
-              resume=None, record=None):
+              resume=None, record=None, bot_level=None):
         # 【v0.63】服务端打完一局【不退出】，此时 state 还是 waiting（replay_ready）——
         #   房主改完参数点「开局」时，必须先把那个"等下一局"的循环收掉：
         #   端口还被他占着，不先关就 bind 不上。
@@ -794,6 +852,7 @@ class Room:
         game_port = _as_int(game_port, 8080)
         # 【v0.25】房间规则一样先折好再进引擎（脏数据退回默认，见 normalize_rules）。
         rules = normalize_rules(rules)
+        bot_level = normalize_bot_level(self.bot_level if bot_level is None else bot_level)
         # 【v0.76】续玩：拿一份录像当开局 —— 人数 / 种子 / 规则都以录像为准
         #   （否则"同一串输入"会跑出另一局），玩家只要负责连接和以后的决策。
         open_data = dict(resume) if isinstance(resume, dict) else None
@@ -831,6 +890,7 @@ class Room:
             self.total, self.bots = total, bots
             self.start_seeds, self.game_port = start_seeds, game_port
             self.rules = rules
+            self.bot_level = bot_level
             self.resume = open_data          # None = 正常开局
             # 【v0.76】要不要把录像【落盘】。内存里的录制永远开（回退依赖它），
             #   这个开关只管"局末/每回合写不写文件"。
@@ -944,9 +1004,13 @@ class Room:
             total, bots, seeds = self.total, self.bots, self.start_seeds
             rules = dict(self.rules)          # 【v0.25】房间规则随开局参数一起冻结
             resume = dict(self.resume) if self.resume else None
+            bot_level = self.bot_level
         humans = total - bots
 
         self.bus.emit("房间已开：%d 人局（%d 个真人 + %d 个电脑）" % (total, humans, bots))
+        if bots:
+            label = dict(bot_levels()).get(bot_level, bot_level)
+            self.bus.emit("电脑强度：%s" % label)
         if seeds:
             self.bus.emit("开局种子：每人 %d 颗" % seeds)
         if resume:
@@ -1038,7 +1102,7 @@ class Room:
         controllers.sort(key=lambda c: c.idx)
 
         for _ in range(bots):
-            controllers.append(BotController())
+            controllers.append(make_bot(bot_level))
         # ★ 引擎按"列表第 i 个 = i+1 号玩家"建人；而 BotController 本身没有 idx，
         #   回退 / 续玩却要按 idx 把录像分给对应的人 —— 这里按列表位置补齐。
         #   （真人那边 idx 是认领出来的座位号，排序后正好等于位置，不动它。）
@@ -1281,7 +1345,7 @@ class Room:
         # 【v0.76】这一局打完，把录像存下来（中止的也存 —— 中止往往才是最想复盘的）。
         #   `record=False` 时跳过（试玩台可以关掉自动落盘，手动「⭳ 录像」仍然能用）。
         if self.record:
-            self._save_replay(game)
+            self._save_replay(game, aborted=aborted)
 
         # 【v0.15】结束消息带上"谁赢了"和最终场面：前端要拿它渲染结束面板，
         #   光有一段中文文本，界面只能反过来解析字符串。老客户端只读 text。
@@ -1572,6 +1636,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             # 【2026-12-02】控制台的勾选项落 .cache/options.json（与玩家页共用一份）
             ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
             return self._json({"ok": True, "data": paths.load_options(ns)})
+        if path == "/api/skin":
+            # 桌面壳业务页初始化脚本同步读当前皮肤（防换肤后刷新回退到旧皮肤）
+            return self._json({"skin": paths.desktop_skin()})
         # 【云服务模式】云房间状态（地址 / 是否已开）
         if path == "/api/cloud/status":
             import cloud_mode
@@ -1581,7 +1648,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             g = getattr(self.room, "game", None)
             if g is None:
                 return self._json({"ok": False, "err": "这一局还没开始"})
-            data = g.replay_dict()
+            data = self.room.stamp_replay(g.replay_dict())
             if data is None:
                 return self._json({"ok": False, "err": "这一局没有开录制"})
             return self._json({"ok": True, "data": data})
@@ -1655,7 +1722,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             ok, err = self.room.set_config(
                 body.get("total"), body.get("bots"),
                 body.get("start_seeds"), body.get("game_port"),
-                body.get("rules"))
+                body.get("rules"), body.get("bot_level"))
             return self._json({"ok": ok, "err": err, "status": self.room.status()})
 
         if path == "/api/host/start":
@@ -1664,7 +1731,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 _as_int(body.get("bots"), 0),
                 _as_int(body.get("start_seeds"), 0),
                 _as_int(body.get("game_port"), 8080),
-                body.get("rules"))       # 【v0.25】房间规则（脏数据由 normalize_rules 折）
+                body.get("rules"),       # 【v0.25】房间规则（脏数据由 normalize_rules 折）
+                bot_level=body.get("bot_level"))
             return self._json({"ok": ok, "err": err, "status": self.room.status()})
 
         # 【v0.76】回退：要求把这一局退回本回合开始。
@@ -1843,6 +1911,7 @@ USAGE = """用法：
   python netserver.py --no-record              【测试用】不往 对局录像/ 落盘
                                                （内存录制照旧，回退仍然能用）
   python netserver.py --rule mult_cap=0        房间规则（可重复；这里 = 丝瓜王朝不封顶）
+  python netserver.py --bot-level random       电脑强度：novice（默认，初级）/ random（随机）
 
 """ + "\n".join(_rules_usage_lines())
 
@@ -1852,6 +1921,7 @@ POS_NAMES = ["人数", "电脑数", "端口", "开局种子"]
 def parse_args(argv):
     opt = {"total": None, "bots": 0, "port": 8080, "seeds": 0,
            "console": True, "console_port": 8090, "open": False, "rules": {},
+           "bot_level": DEFAULT_BOT_LEVEL, "bot_level_set": False,
            # 【v0.63】带位置参数时默认"打完一局就退出"（脚本/测试依赖这条）；
            #   --keep 改成"打完回到等人、客户点重连就下一局"。
            "keep": False,
@@ -1868,6 +1938,15 @@ def parse_args(argv):
             opt["console"] = False
         elif a == "--no-record":
             opt["record"] = False
+        elif a == "--bot-level" and i + 1 < len(argv):
+            i += 1
+            raw = argv[i].strip().lower()
+            valid = {v for v, _lab in bot_levels()}
+            if raw not in valid:
+                print("--bot-level 只认：%s" % " / ".join(sorted(valid)))
+                return None
+            opt["bot_level"] = raw
+            opt["bot_level_set"] = True
         elif a == "--rule" and i + 1 < len(argv):
             # 【v0.25】房间规则：--rule 键=值（可重复）。值一律当数字（本版只有
             #   数值型开关）；写坏的键/值不在这里报错 —— 交给 normalize_rules
@@ -1932,7 +2011,7 @@ def main(argv=None):
         return 1
 
     bus = ConsoleBus()
-    room = Room(bus, host_ip=lan_ip())
+    room = Room(bus, host_ip=lan_ip(), room_label="房主")
     # 【v0.77.1】`--no-record`：本进程所有开局都不往 对局录像/ 落盘
     #   （测试起服务端时用；控制台点「开局」那条路也走这个默认值）。
     room.record_default = bool(opt["record"])
@@ -1978,18 +2057,26 @@ def main(argv=None):
     #   参数）解析完就丢了，`/api/host/status` 里永远是默认规则，房主以为设上了。
     #   这里补一句「不开局、只写进房间」的 set_config（与页面「确定（保存设置）」
     #   同一条路，校验口径也一样）。
-    if opt["total"] is None and opt["rules"]:
-        ok, err = room.set_config(rules=opt["rules"])
+    if opt["total"] is None and (opt["rules"] or opt["bot_level_set"]):
+        cfg_kw = {}
+        if opt["rules"]:
+            cfg_kw["rules"] = opt["rules"]
+        if opt["bot_level_set"]:
+            cfg_kw["bot_level"] = opt["bot_level"]
+        ok, err = room.set_config(**cfg_kw)
         if not ok:
-            print("[错误] --rule 没写进房间：%s" % err)
+            print("[错误] 房间设置没写进房间：%s" % err)
             return 1
-        print("  --rule 已写进房间（开机后就是这个规则集）：")
-        print(describe_rules(room.rules))
+        if opt["rules"]:
+            print("  --rule 已写进房间（开机后就是这个规则集）：")
+            print(describe_rules(room.rules))
+        if opt["bot_level_set"]:
+            print("  --bot-level 已写进房间：%s" % opt["bot_level"])
 
     # ---- 老用法：带参数 = 立刻开局，打完就退出（脚本 / 测试依赖这条）----
     if opt["total"] is not None:
         ok, err = room.start(opt["total"], opt["bots"], opt["seeds"], opt["port"],
-                             opt["rules"])
+                             opt["rules"], bot_level=opt["bot_level"])
         if not ok:
             print("[错误] %s" % err)
             return 1

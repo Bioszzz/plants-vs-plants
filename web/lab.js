@@ -214,9 +214,11 @@ function applyStatus(st) {
   chip.textContent = LABEL[st.state] || st.state;
   chip.className = 'chip state-' + st.state;
 
+  const lv = (st.bot_levels || []).find(x => x.value === st.bot_level);
+  const botLab = lv ? lv.label : (st.bot_level || '初级');
   $('cfg-chip').textContent = busy
     ? (st.total + ' 人（' + Math.max(0, st.total - st.bots) + ' 真人 + ' + st.bots +
-       ' 电脑） · 种子 ' + st.start_seeds + ' · 端口 ' + st.game_port)
+       ' 电脑·' + botLab + '） · 种子 ' + st.start_seeds + ' · 端口 ' + st.game_port)
     : '—';
 
   $('err').textContent = st.lab_error || st.error || '';
@@ -231,7 +233,7 @@ function applyStatus(st) {
   $('btn-start').disabled = busy;
   $('btn-stop').disabled = !busy;
   $('btn-open').disabled = !seats.length;
-  ['f-total', 'f-bots', 'f-seeds', 'f-port', 'f-record'].forEach(id => { $(id).disabled = busy; });
+  ['f-total', 'f-bots', 'f-bot-level', 'f-seeds', 'f-port', 'f-record'].forEach(id => { $(id).disabled = busy; });
   $('f-names').querySelectorAll('input').forEach(i => { i.disabled = busy; });
   RULE_OPTIONS.forEach(o => {
     const cb = $('f-rule-' + o.key);
@@ -254,6 +256,9 @@ function fillForm(st) {
   const bots = busy ? (st.bots || 0) : (c.bots != null ? c.bots : (st.bots || 0));
   $('f-total').value = total;
   $('f-bots').value = bots;
+  const botLevel = busy ? (st.bot_level || 'novice')
+    : (c.bot_level || st.bot_level || 'novice');
+  if ($('f-bot-level')) $('f-bot-level').value = botLevel;
   $('f-seeds').value = busy ? (st.start_seeds || 0)
                             : (c.seeds != null ? c.seeds : (st.start_seeds || 0));
   $('f-port').value = busy ? (st.game_port || 0)
@@ -286,6 +291,7 @@ function snapshot() {
   return {
     total: int($('f-total').value, 3),
     bots: int($('f-bots').value, 0),
+    bot_level: ($('f-bot-level') && $('f-bot-level').value) || 'novice',
     seeds: Math.max(0, int($('f-seeds').value, 0)),
     port: Math.max(0, int($('f-port').value, 0)),
     names: Array.from($('f-names').querySelectorAll('input')).map(i => i.value.trim()),
@@ -309,10 +315,15 @@ function loadReplays() {
       const o = document.createElement('option');
       o.value = it.name;
       const meta = [];
+      if (it.game_no) meta.push('第 ' + it.game_no + ' 局');
       if (it.players) meta.push(it.players + ' 人局');
       if (it.rounds) meta.push('第 ' + it.rounds + ' 回合');
       meta.push(Math.round((it.size || 0) / 1024) + ' KB');
-      o.textContent = it.name + '　' + meta.join(' · ');
+      // 新录像带房间子目录：显示成「房间 / 文件」；旧平铺录像照旧显示文件名
+      const shown = it.room_id
+        ? it.room_id + ' / ' + it.name.split('/').pop()
+        : it.name;
+      o.textContent = shown + '　' + meta.join(' · ');
       sel.appendChild(o);
     });
     if (keep) sel.value = keep;
@@ -340,7 +351,8 @@ $('btn-start').onclick = () => {
   if (s.bots > s.total) { $('err').textContent = '电脑数不能大于人数'; return; }
   saveCache(s);                        // 记住这次配的，下次打开自动带出
   post('/api/lab/start', {
-    total: s.total, bots: s.bots, start_seeds: s.seeds,
+    total: s.total, bots: s.bots, bot_level: s.bot_level,
+    start_seeds: s.seeds,
     game_port: s.port, rules: ruleValues(), names: s.names,
     replay: s.replay, record: s.record,
     // 【v0.85】桌面壳里（window.__PVP_SHELL__）：别让服务端去弹系统浏览器标签，
@@ -354,6 +366,7 @@ $('btn-start').onclick = () => {
     const st = d.status;
     if (st.total) $('f-total').value = st.total;
     if (st.bots != null) $('f-bots').value = st.bots;
+    if (st.bot_level && $('f-bot-level')) $('f-bot-level').value = st.bot_level;
     if (st.start_seeds != null) $('f-seeds').value = st.start_seeds;
     if (st.game_port) $('f-port').value = st.game_port;
     renderNames(st.seats ? st.seats.map(x => x.name) : null);

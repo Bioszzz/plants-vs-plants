@@ -12,6 +12,12 @@
   --text-dim: #93a89a;
   --green: #5ec27a;
   --green-dim: #3d7d50;
+  --canvas: #0b100d;          /* 页面最底层「黑布」：比 --bg 更深，和面板/卡片拉开层次 */
+  --input-bg: #161d19;        /* 输入框 / 复选底 / code 底：全部皮肤统一变量 */
+  --chip-bg: #1d2521;         /* 小胶囊 / 状态条底色 */
+  --hover: #34443a;           /* 按钮悬停底色 */
+  --line-strong: #4a5b50;     /* 悬停描边 / 滚动条滑块 */
+  --accent-contrast: #f2fff5;
   --fire: #e2703a;
   --water: #4aa8d8;
   --superdef: #e8c86a;   /* v0.18 超防：绝对免伤，用金色区别于水/火 */
@@ -29,6 +35,16 @@
 }
 
 * { box-sizing: border-box; }
+/* 所有数字输入框统一去掉浏览器默认的浅色 spinner：
+   需要加减的场景用自己的主题色按钮（充能 / 水滴加固的 .stepbtn、连击分配的 .mini），
+   不让原生白色控件混进深色皮肤。 */
+input[type="number"] {
+  appearance: textfield; -moz-appearance: textfield;
+}
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none; margin: 0; display: none;
+}
 
 body {
   margin: 0;
@@ -41,6 +57,19 @@ body {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
+/* 图鉴在更深的画布上放列表/详情面板，跟对局页一样有「黑布 → 面板 → 卡片」的层次 */
+body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
+
+/* 滚动条跟着皮肤变量走（WebView2 / Chromium 默认浅色滚动条在深色皮肤里很扎眼） */
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) var(--scroll-track, var(--bg)); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--scroll-track, var(--bg)); }
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong); border-radius: 8px;
+  border: 2px solid var(--scroll-track, var(--bg));
+}
+::-webkit-scrollbar-thumb:hover { background: var(--green-dim); }
+::-webkit-scrollbar-corner { background: var(--scroll-track, var(--bg)); }
 
 #app {
   max-width: 1080px;
@@ -146,7 +175,7 @@ body {
 .stats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .stat {
   font-size: 11px; padding: 2px 8px; border-radius: 999px;
-  background: #1d2521; border: 1px solid var(--line); color: var(--text-dim);
+  background: var(--chip-bg); border: 1px solid var(--line); color: var(--text-dim);
 }
 .stat b { color: var(--text); font-weight: 500; }
 .stat.water { color: var(--water); border-color: #2b4d63; }
@@ -209,9 +238,9 @@ body {
   padding: 10px 18px; font-size: 13px; font-family: inherit;
   cursor: pointer; transition: transform .12s, background .12s, border-color .12s;
 }
-.btn:hover:not(:disabled) { background: #34443a; transform: translateY(-1px); }
+.btn:hover:not(:disabled) { background: var(--hover); transform: translateY(-1px); }
 .btn:active:not(:disabled) { transform: translateY(0); }
-.btn.primary { background: var(--green-dim); border-color: var(--green); color: #f2fff5; }
+.btn.primary { background: var(--green-dim); border-color: var(--green); color: var(--accent-contrast); }
 .btn.primary:hover:not(:disabled) { background: #478f5b; }
 .btn.danger { border-color: #6d3636; color: #f0b8b8; }
 .btn:disabled { opacity: .45; cursor: default; }
@@ -263,7 +292,7 @@ body {
 #ptip .ptip-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
 #ptip .ptip-chip {
   font-size: 11px; padding: 1px 7px; border-radius: 999px;
-  background: #1d2521; border: 1px solid var(--line); color: var(--text-dim);
+  background: var(--chip-bg); border: 1px solid var(--line); color: var(--text-dim);
 }
 #ptip .ptip-row + .ptip-row { margin-top: 4px; }
 #ptip .ptip-row:last-child { color: var(--text); }
@@ -296,12 +325,12 @@ body {
 .tcard.burst .alloc { display: flex; align-items: center; gap: 6px; }
 .tcard.burst .mini {
   width: 28px; height: 26px; line-height: 1; font-size: 15px;
-  background: #161d19; color: var(--text); border: 1px solid var(--line);
+  background: var(--input-bg); color: var(--text); border: 1px solid var(--line);
   border-radius: 6px; cursor: pointer; font-family: inherit;
 }
 .tcard.burst .mini:hover { border-color: var(--green); }
 .tcard.burst .cnt {
-  width: 56px; background: #161d19; color: var(--text); text-align: center;
+  width: 56px; background: var(--input-bg); color: var(--text); text-align: center;
   border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px;
   font-size: 14px; font-family: inherit;
 }
@@ -313,7 +342,7 @@ body {
 /* 出牌搜索（v0.15+）：植物多了以后，按编号（4=耗种段 / 45=完整）或名称快速定位 */
 .pk-search { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .pk-search input {
-  flex: 1; background: #161d19; color: var(--text);
+  flex: 1; background: var(--input-bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   padding: 8px 10px; font-size: 13px; font-family: inherit;
 }
@@ -328,11 +357,45 @@ body {
 /* 充能 / 水滴输入 */
 .numrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .numrow input {
-  width: 90px; background: #161d19; color: var(--text);
+  width: 90px; background: var(--input-bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   padding: 9px 10px; font-size: 14px; font-family: inherit;
+  appearance: textfield; -moz-appearance: textfield;
+}
+.numrow input::-webkit-outer-spin-button,
+.numrow input::-webkit-inner-spin-button {
+  -webkit-appearance: none; margin: 0; display: none;
 }
 .numrow input:focus { outline: none; border-color: var(--green); }
+/* 充能 / 水滴加固数字输入框的自绘上下按钮：颜色跟着 --green / --line / --card 皮肤走，
+   不再用浏览器默认的浅色 spinner（在深色主题里格格不入）。 */
+.stepper { position: relative; display: inline-flex; align-items: center; }
+.stepper input {
+  width: 112px; padding-right: 36px;
+  appearance: textfield; -moz-appearance: textfield;
+}
+.stepper input::-webkit-outer-spin-button,
+.stepper input::-webkit-inner-spin-button {
+  -webkit-appearance: none; margin: 0; display: none;
+}
+.stepbtns {
+  position: absolute; top: 4px; right: 4px; bottom: 4px; width: 24px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.stepbtn {
+  flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center;
+  margin: 0; padding: 0; border-radius: 5px; cursor: pointer;
+  background: var(--card); color: var(--green); border: 1px solid var(--line);
+  font: inherit; line-height: 1; -webkit-appearance: none; appearance: none;
+}
+.stepbtn:hover:not(:disabled) { background: var(--card-hi); color: var(--text); border-color: var(--green); }
+.stepbtn:active:not(:disabled) { background: var(--green-dim); color: var(--text); }
+.stepbtn:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.stepbtn:disabled { opacity: .35; cursor: default; }
+.charge-formula { color: var(--text-dim); }
+.charge-formula b { color: var(--text); font-weight: 600; }
+.charge-preview { margin-top: 2px; color: var(--text-dim); }
+.charge-preview b { color: var(--green); font-weight: 600; }
 
 /* 等待遮罩 */
 .waiting { display: flex; align-items: center; gap: 10px; color: var(--text-dim); padding: 12px 0; }
@@ -370,7 +433,7 @@ body {
 .undo-grid .btn { flex: 0 0 auto; }
 /* 数字输入框默认是浅底白框，跟深色卡片完全不搭 —— 这里跟 .field input 同一套 */
 .undo-grid input {
-  width: 100%; background: #161d19; color: var(--text);
+  width: 100%; background: var(--input-bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 9px;
   padding: 10px 12px; font-size: 14px; font-family: inherit;
 }
@@ -392,7 +455,7 @@ body {
   transition: color .12s, border-color .12s, background .12s;
 }
 #topbar button.chip:hover {
-  color: var(--text); border-color: #4a5b50; background: var(--card-hi);
+  color: var(--text); border-color: var(--line-strong); background: var(--card-hi);
 }
 #topbar button.chip:disabled { opacity: .45; cursor: default; }
 /* 【0.2.9 / v0.85.x】顶栏「使用说明」是 <a class="chip">，跟按钮 chip 同一套外观与手型 */
@@ -402,7 +465,7 @@ a.chip { text-decoration: none; font-family: inherit; }
   transition: color .12s, border-color .12s, background .12s;
 }
 #topbar a.chip:hover, #codex-top a.chip:hover {
-  color: var(--text); border-color: #4a5b50; background: var(--card-hi);
+  color: var(--text); border-color: var(--line-strong); background: var(--card-hi);
 }
 #topbar button.chip:active { transform: translateY(1px); }
 /* 【v0.76】回退的分裂按钮：主键 + 一个小箭头（只展开更多选项） */
@@ -438,7 +501,7 @@ a.chip { text-decoration: none; font-family: inherit; }
   display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 5px;
 }
 .field input {
-  width: 100%; background: #161d19; color: var(--text);
+  width: 100%; background: var(--input-bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 9px;
   padding: 10px 12px; font-size: 14px; font-family: inherit;
 }
@@ -447,7 +510,7 @@ a.chip { text-decoration: none; font-family: inherit; }
 /* 【v0.76】表单里的下拉框 —— 浏览器默认样式是浅色方角，放在深色面板里很突兀。
    跟 .field input 用同一套配色/圆角/字号，看着才是同一个画风。 */
 .field select {
-  width: 100%; background: #161d19; color: var(--text);
+  width: 100%; background: var(--input-bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 9px;
   padding: 10px 12px; font-size: 14px; font-family: inherit;
   appearance: none; -webkit-appearance: none;
@@ -490,23 +553,23 @@ details.adv > summary:hover { color: var(--text); }
   text-align: left; cursor: pointer;
 }
 /* ★ 自绘复选框：系统默认那个在深色主题下是一块刺眼的白方块，
-   跟整页（#161d19 底的输入框）完全不是一个画风。 */
+   跟整页（var(--input-bg) 底的输入框）完全不是一个画风。 */
 .prefs input {
   appearance: none; -webkit-appearance: none;
   width: 15px; height: 15px; margin: 1px 0 0; flex: none;
   border: 1px solid var(--line); border-radius: 4px;
-  background: #161d19; cursor: pointer;
+  background: var(--input-bg); cursor: pointer;
   transition: background .12s, border-color .12s;
   position: relative;
 }
-.prefs input:hover { border-color: #4a5b50; }
+.prefs input:hover { border-color: var(--line-strong); }
 .prefs input:checked {
   background: var(--green-dim); border-color: var(--green);
 }
 .prefs input:checked::after {
   content: ''; position: absolute;
   left: 4px; top: 1px; width: 4px; height: 8px;
-  border: solid #eafaf0; border-width: 0 2px 2px 0;
+  border: solid var(--accent-contrast); border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
 /* 开局中（表单被 disable）要看得出来改不了。
@@ -517,7 +580,7 @@ details.adv > summary:hover { color: var(--text); }
 .prefs label:has(input:disabled) { opacity: .55; cursor: default; }
 .prefs b { color: var(--text); font-weight: 600; }
 .prefs code {
-  font-family: inherit; color: var(--green); background: #161d19;
+  font-family: inherit; color: var(--green); background: var(--input-bg);
   border-radius: 4px; padding: 0 4px;
   white-space: nowrap;      /* 路径不许被拆成「对局录 / 像/」两行 */
 }
@@ -555,7 +618,7 @@ details.adv > summary:hover { color: var(--text); }
 .rulecheck input:checked::after {
   content: ''; position: absolute;
   left: 5px; top: 1px; width: 5px; height: 10px;
-  border: solid #fff; border-width: 0 2px 2px 0;
+  border: solid var(--accent-contrast); border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
 .rulecheck input:disabled { opacity: .45; cursor: default; }
@@ -587,7 +650,7 @@ details.adv > summary:hover { color: var(--text); }
 }
 .tip code {
   font-family: Consolas, Menlo, monospace; font-size: 11px;
-  background: #161d19; border: 1px solid var(--line);
+  background: var(--input-bg); border: 1px solid var(--line);
   border-radius: 5px; padding: 1px 5px; color: var(--gold);
 }
 
@@ -893,6 +956,12 @@ details.adv > summary:hover { color: var(--text); }
   --text-dim: #8b909c;
   --green: #7aa2f7;
   --green-dim: #3a5a92;
+  --canvas: #0e0f13;
+  --input-bg: #15161a;
+  --chip-bg: #1b1d23;
+  --hover: #303541;
+  --line-strong: #454b59;
+  --accent-contrast: #f2f6ff;
   --fire: #e2703a;
   --water: #4aa8d8;
   --superdef: #e8c86a;
@@ -923,6 +992,12 @@ details.adv > summary:hover { color: var(--text); }
   --text-dim: #999999;
   --green: #a882ff;
   --green-dim: #6c58a0;
+  --canvas: #141414;
+  --input-bg: #1a1a1a;
+  --chip-bg: #242424;
+  --hover: #3a3a3a;
+  --line-strong: #525252;
+  --accent-contrast: #f0eaff;
   --fire: #e2703a;
   --water: #4aa8d8;
   --superdef: #e8c86a;

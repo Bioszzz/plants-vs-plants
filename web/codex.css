@@ -37,7 +37,7 @@
 #codex-q {
   flex: 1 1 auto;
   min-width: 0;
-  background: var(--card);
+  background: var(--input-bg);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 9px 12px;
@@ -142,7 +142,7 @@
   font-size: 11px;
   padding: 3px 9px;
   border-radius: 999px;
-  background: #1d2521;
+  background: var(--chip-bg);
   border: 1px solid var(--line);
   color: var(--text-dim);
 }
@@ -179,13 +179,19 @@
   transition: color .15s, border-color .15s, background .15s, transform .15s;
 }
 .cx-flavor-toggle svg { width: 10px; height: 10px; transition: transform .15s; }
-.cx-flavor-toggle:hover,
-.cx-flavor-toggle:focus-visible {
-  color: var(--gold);
-  border-color: var(--gold);
-  background: rgba(217, 183, 106, .08);
-  outline: none;
+.cx-flavor-toggle:focus,
+.cx-flavor-toggle:focus-visible { outline: none; }
+/* 只在有真实鼠标悬停的设备上给金色反馈：触屏 WebView 点击后 :hover / :focus-visible
+   会粘在按钮上，展开一次就一直金着。 */
+@media (hover: hover) and (pointer: fine) {
+  .cx-flavor-toggle:hover,
+  .cx-flavor-toggle:focus-visible {
+    color: var(--gold);
+    border-color: var(--gold);
+    background: rgba(217, 183, 106, .08);
+  }
 }
+.cx-flavor-toggle:active { background: rgba(217, 183, 106, .08); }
 .cx-flavor-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 /* 主句与展开句共用外层 .cx-flavor 的边框和内边距 → 竖线连续、左沿对齐 */
 .cx-flavor-rest { margin: 0; }

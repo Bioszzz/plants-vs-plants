@@ -217,7 +217,7 @@ class Lab:
 
     def __init__(self, host_ip="127.0.0.1"):
         self.bus = ConsoleBus()                  # netserver 的战报总线（和房主控制台同一份）
-        self.room = Room(self.bus, host_ip=host_ip)
+        self.room = Room(self.bus, host_ip=host_ip, room_label="多开试玩台")
         self.seats = []
         self.game_port = 0
         self.error = ""
@@ -280,7 +280,7 @@ class Lab:
     # ---------- 开局 ----------
     def start(self, total=3, bots=0, start_seeds=0, game_port=0,
               rules=None, names=None, open_tabs=True, resume=None,
-              record=True):
+              record=True, bot_level=None):
         with self._lock:
             if self.room.state in ("waiting", "playing"):
                 return False, "已经有一局在跑了，先「停止」"
@@ -335,7 +335,7 @@ class Lab:
 
         ok, err = self.room.start(total, bots, start_seeds, game_port, rules,
                                   resume=resume if isinstance(resume, dict) else None,
-                                  record=bool(record))
+                                  record=bool(record), bot_level=bot_level)
         if not ok:
             self.error = err
             self._emit()
@@ -369,6 +369,7 @@ class Lab:
                 "mode": "lab", "host": "127.0.0.1", "port": game_port,
                 "total": total, "bots": bots, "start_seeds": start_seeds,
                 "rules": dict(rules) if isinstance(rules, dict) else {},
+                "bot_level": self.room.bot_level,
                 "name": s.name,
             })
 
@@ -483,7 +484,7 @@ class Lab:
         g = getattr(self.room, "game", None)
         if g is None:
             return None
-        return g.replay_dict()
+        return self.room.stamp_replay(g.replay_dict())
 
     # ---------- 停止 ----------
     def stop(self):
@@ -593,12 +594,15 @@ class LabHandler(BaseHTTPRequestHandler):
             # 【2026-12-02】试玩台的勾选项也落 .cache/options.json
             ns = self.path.split("ns=", 1)[1].split("&")[0] if "ns=" in self.path else None
             return self._json({"ok": True, "data": paths.load_options(ns)})
+        if path == "/api/skin":
+            # 桌面壳业务页初始化脚本同步读当前皮肤（防换肤后刷新回退到旧皮肤）
+            return self._json({"skin": paths.desktop_skin()})
         # 【v0.76】可选录像列表（"从录像续玩"用）。只给名字/大小/时间，够选就行。
         if path == "/api/lab/replays":
             import replay as _replay
             items = []
             for mt, name, full in _replay.find_replays()[:40]:
-                if name == "进行中.json":
+                if _replay.is_live_replay(name):
                     continue            # 半截的自动保存在这里没意义
                 try:
                     size = os.path.getsize(full)
@@ -607,16 +611,23 @@ class LabHandler(BaseHTTPRequestHandler):
                 # 人数 / 回合 / 种子也带上：页面据此把人数格子调成录像的，
                 #   ★ 不然"选了 4 人录像、表里还是 3 人"→ 开出来的网页数对不上（用户 2026-11-16 报）。
                 players = rounds = seeds = None
+                room_id = room_label = game_no = None
                 try:
                     d = _replay.load(full)
                     players = int(d.get("players") or 0) or None
                     seeds = int(d.get("start_seeds") or 0)
                     rows = d.get("answers") or []
                     rounds = max([r.get("r", 0) for r in rows] or [0]) or None
+                    room_id = d.get("room_id") or None
+                    room_label = d.get("room_label") or None
+                    gn = d.get("game_no")
+                    game_no = gn if isinstance(gn, int) else None
                 except (OSError, ValueError, TypeError):
                     pass
                 items.append({"name": name, "size": size, "mtime": int(mt),
-                              "players": players, "rounds": rounds, "seeds": seeds})
+                              "players": players, "rounds": rounds, "seeds": seeds,
+                              "room_id": room_id, "room_label": room_label,
+                              "game_no": game_no})
             return self._json({"ok": True, "items": items})
         if path == "/api/lab/events":
             return self._sse()
@@ -680,7 +691,8 @@ class LabHandler(BaseHTTPRequestHandler):
                 open_tabs=body.get("open_tabs", True) is not False,
                 resume=resume,
                 # 【v0.76】自动保存录像：没传就按"开"（老前端只发前面几个字段）
-                record=body.get("record", True) is not False)
+                record=body.get("record", True) is not False,
+                bot_level=body.get("bot_level"))
             if ok and _note:
                 self.lab.note = _note
                 self.lab._emit()

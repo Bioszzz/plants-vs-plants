@@ -8,38 +8,81 @@
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{
-  background:var(--bg);color:var(--text);
+  background:var(--canvas,var(--bg));color:var(--text);
+  --scroll-track:var(--canvas,var(--bg));
   font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  gap:14px;padding:20px 28px 14px;overflow:auto;user-select:none;
+  display:flex;flex-direction:column;align-items:center;
+  gap:12px;padding:20px 24px 16px;overflow:auto;user-select:none;
 }
+::selection{background:var(--selection-bg);color:var(--selection-text)}
 .hero{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;
-  width:min(760px,100%);padding:0 2px}
+  width:min(760px,100%);padding:0 2px;flex:none}
 .head h1{margin:0;font-size:24px;font-weight:600;letter-spacing:4px;color:var(--text-strong)}
 .head p{margin:6px 0 0;color:var(--muted);font-size:12px;letter-spacing:.4px}
 .ver{font-size:11px;color:var(--muted);white-space:nowrap}
-.grid{display:flex;flex-direction:column;gap:10px;width:min(760px,100%)}
-.card{
-  position:relative;text-align:left;background:var(--card);border:1px solid var(--border);
-  border-radius:14px;padding:12px 14px;cursor:pointer;color:var(--text);font-family:inherit;
-  transition:border-color .12s,background .12s,transform .12s;
-  display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:12px;
-  box-shadow:0 2px 8px rgba(0,0,0,.16);
+.grid{display:flex;flex-direction:column;gap:10px;width:min(760px,100%);flex:none}
+.svc{
+  background:var(--card);border:1px solid var(--border);border-radius:14px;
+  box-shadow:0 2px 8px rgba(0,0,0,.16);overflow:hidden;
+  transition:border-color .12s;
 }
-.card:hover{border-color:var(--accent);background:var(--panel)}
-.card:active{transform:translateY(1px)}
-.card .ic{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;
+.svc:hover{border-color:var(--border-strong)}
+.svc-head{display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:12px;padding:12px 14px}
+.svc-ic{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;
   justify-content:center;background:var(--accent-bg);color:var(--accent-contrast);
   font-size:17px;font-weight:700}
-.card .k{display:inline-block;font-size:11px;color:var(--accent);
-  border:1px solid var(--border-strong);border-radius:999px;padding:0 8px;margin-bottom:4px}
-.card h2{margin:2px 0 3px;font-size:16px;font-weight:650;letter-spacing:.5px}
-.card p{margin:0;font-size:12px;line-height:1.5;color:var(--muted)}
-.card .go{color:var(--muted);font-size:13px;white-space:nowrap}
-/* 启动中只压暗一点，不挡点击：点一次入口 = 新开一个实例（同安卓 POC），想多开就再点一次 */
-.card.busy{opacity:.55}
-#status{min-height:20px;font-size:12.5px;color:var(--muted);letter-spacing:.3px;text-align:center}
-#status.err{color:var(--danger)}
+.svc-info{min-width:0}
+.svc-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.svc-title h2{margin:0;font-size:16px;font-weight:650;letter-spacing:.5px}
+.svc-info p{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--muted)}
+.newbtn{
+  height:30px;padding:0 13px;border-radius:9px;border:1px solid var(--accent);
+  background:var(--accent-bg);color:var(--accent-contrast);font-family:inherit;
+  font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;
+  transition:background .12s,border-color .12s,transform .1s;
+}
+.newbtn:hover{background:var(--accent-bg-hover)}
+.newbtn:active{transform:translateY(1px)}
+.k{
+  display:inline-block;font-size:11px;color:var(--accent);
+  border:1px solid var(--border-strong);border-radius:999px;padding:1px 8px;white-space:nowrap;
+}
+.insts{display:flex;flex-direction:column;border-top:1px solid var(--border)}
+.insts:empty{display:none}
+.inst{padding:9px 14px 10px;border-top:1px solid var(--border);background:var(--panel2)}
+.inst:first-child{border-top:0}
+.inst-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.inst-name{font-size:12.5px;font-weight:600;color:var(--text-strong);white-space:nowrap}
+.inst-port{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.chip{
+  display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;
+  font-size:10.5px;border:1px solid var(--border);color:var(--muted);white-space:nowrap;
+}
+.chip.running{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--border))}
+.chip.starting{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border))}
+.chip.error{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,var(--border))}
+.inst-actions{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.inst-actions button,.inst-err button,.seat-row button{
+  height:24px;padding:0 9px;border-radius:7px;border:1px solid var(--border-strong);
+  background:var(--card);color:var(--text);font-family:inherit;font-size:11.5px;
+  cursor:pointer;transition:border-color .12s,background .12s,color .12s;
+}
+.inst-actions button:hover,.inst-err button:hover,.seat-row button:hover{
+  border-color:var(--accent);background:var(--hover);
+}
+.inst-actions button.stop:hover{border-color:var(--danger);color:var(--danger)}
+.inst-err{
+  display:flex;align-items:flex-start;gap:8px;margin-top:6px;font-size:11.5px;
+  line-height:1.5;color:var(--danger);word-break:break-word;
+}
+.inst-err span{flex:1;min-width:0;user-select:text}
+.seats{display:flex;flex-direction:column;gap:4px;margin-top:7px;padding-top:7px;
+  border-top:1px dashed var(--border)}
+.seat-row{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)}
+.seat-row .seat-name{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seat-row .seat-port{font-variant-numeric:tabular-nums}
+.seat-row button{margin-left:auto;height:22px;padding:0 8px}
+.inst-hint{font-size:10.5px;color:var(--muted);margin-left:2px}
 footer{flex:none;font-size:11px;color:var(--muted);letter-spacing:.6px}
 </style>
 </head>
@@ -47,41 +90,56 @@ footer{flex:none;font-size:11px;color:var(--muted);letter-spacing:.6px}
 <div class="hero">
   <div class="head">
     <h1>植物斗争</h1>
-    <p>四大服务 · 点一张卡新开一个实例（同手机端）· 右上角 ⚙ 设置</p>
+    <p>四大服务 · 每张卡可新开多个实例；关闭标签不会停服务，请在这里管理「停止 / 重开」</p>
   </div>
   <span class="ver">{{GAME_VER}} · 桌面壳 {{SHELL_VER}}</span>
 </div>
-<div class="grid">
-  <button class="card" data-entry="webui">
-    <span class="ic">战</span>
-    <div><span class="k">单人 / 联机</span>
-    <h2>客户端</h2>
-    <p>填服务器 IP 加入别人的对局，或连本机房主。默认 8000 端口，被占自动后移。</p></div>
-    <span class="go">新开 →</span>
-  </button>
-  <button class="card" data-entry="host">
-    <span class="ic">房</span>
-    <div><span class="k">房主</span>
-    <h2>房主控制台</h2>
-    <p>配人数 / 电脑 / 种子 / 规则，点开局，然后全程观战。玩家用「客户端」连你这台机器的 IP。</p></div>
-    <span class="go">新开 →</span>
-  </button>
-  <button class="card" data-entry="lab">
-    <span class="ic">试</span>
-    <div><span class="k">多真人 · 演示</span>
-    <h2>多开试玩台</h2>
-    <p>一台电脑开多个真人座位。点「一键开局」后，每个座位会在这里追加一个标签页。</p></div>
-    <span class="go">新开 →</span>
-  </button>
-  <button class="card" data-entry="codex">
-    <span class="ic">鉴</span>
-    <div><span class="k">资料</span>
-    <h2>植物图鉴</h2>
-    <p>查每株植物的数值、规则和「风味」文案；风味可以直接在页面里编辑保存。</p></div>
-    <span class="go">新开 →</span>
-  </button>
+<div class="grid" id="grid">
+  <div class="svc" data-entry="webui">
+    <div class="svc-head">
+      <div class="svc-ic">战</div>
+      <div class="svc-info">
+        <div class="svc-title"><span class="k">单人 / 联机</span><h2>客户端</h2></div>
+        <p>填服务器 IP 加入别人的对局，或连本机房主。默认 8000 端口，被占自动后移。</p>
+      </div>
+      <button class="newbtn" data-cmd="entry:webui">新开</button>
+    </div>
+    <div class="insts" id="insts-webui"></div>
+  </div>
+  <div class="svc" data-entry="host">
+    <div class="svc-head">
+      <div class="svc-ic">房</div>
+      <div class="svc-info">
+        <div class="svc-title"><span class="k">房主</span><h2>房主控制台</h2></div>
+        <p>配人数 / 电脑 / 种子 / 规则，点开局，然后全程观战。玩家用「客户端」连你这台机器的 IP。</p>
+      </div>
+      <button class="newbtn" data-cmd="entry:host">新开</button>
+    </div>
+    <div class="insts" id="insts-host"></div>
+  </div>
+  <div class="svc" data-entry="lab">
+    <div class="svc-head">
+      <div class="svc-ic">试</div>
+      <div class="svc-info">
+        <div class="svc-title"><span class="k">多真人 · 演示</span><h2>多开试玩台</h2></div>
+        <p>一台电脑开多个真人座位。点「一键开局」后，每个座位会在这里追加一个标签页。</p>
+      </div>
+      <button class="newbtn" data-cmd="entry:lab">新开</button>
+    </div>
+    <div class="insts" id="insts-lab"></div>
+  </div>
+  <div class="svc" data-entry="codex">
+    <div class="svc-head">
+      <div class="svc-ic">鉴</div>
+      <div class="svc-info">
+        <div class="svc-title"><span class="k">资料</span><h2>植物图鉴</h2></div>
+        <p>查每株植物的数值、规则和「风味」文案；风味可以直接在页面里编辑保存。</p>
+      </div>
+      <button class="newbtn" data-cmd="entry:codex">新开</button>
+    </div>
+    <div class="insts" id="insts-codex"></div>
+  </div>
 </div>
-<div id="status"></div>
 <footer>游戏 {{GAME_VER}} · 桌面壳 {{SHELL_VER}} · 外观主题与安卓壳共用 shell-ui/theme.css</footer>
 <!-- 交互逻辑在 src/shell.js（WebView2 的 NavigateToString 不执行内联 <script>） -->
 </body>

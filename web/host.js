@@ -178,7 +178,7 @@ function applyStatus(st) {
   $('btn-stop').disabled = !st.busy;
   // 【v0.49】规则勾选框也一起禁用（列表是动态的，所以按 RULE_OPTIONS 遍历，
   //   不许再写死 id —— 老代码写死了 f-uncap/f-segvar，加第三条就会漏禁）
-  ['f-total', 'f-bots', 'f-seeds', 'f-port'].forEach(id => {
+  ['f-total', 'f-bots', 'f-bot-level', 'f-seeds', 'f-port'].forEach(id => {
     $(id).disabled = !!st.busy;
   });
   RULE_OPTIONS.forEach(o => {
@@ -341,9 +341,15 @@ function rulesText(rules) {
   return on.length ? on.join('、') : '全默认';
 }
 
+function botLevelText(st) {
+  const lv = (st.bot_levels || []).find(x => x.value === st.bot_level);
+  return lv ? lv.label : (st.bot_level || '初级');
+}
+
 function configText(st) {
   const total = st.total || 0, bots = st.bots || 0;
   return total + ' 人（' + Math.max(0, total - bots) + ' 真人 + ' + bots + ' 电脑）' +
+    ' · 电脑强度 ' + botLevelText(st) +
     ' · 开局种子 ' + (st.start_seeds || 0) +
     ' · 游戏端口 ' + st.game_port +
     ' · 规则：' + rulesText(st.rules);
@@ -375,6 +381,7 @@ function renderJoined(st) {
 function fillForm(st) {
   $('f-total').value = st.total;
   $('f-bots').value = st.bots;
+  $('f-bot-level').value = st.bot_level || 'novice';
   $('f-seeds').value = st.start_seeds || 0;
   $('f-port').value = st.game_port;
   // 【v0.49】规则勾选框：服务端【已经存着的】那份优先（首次加载时若它还是
@@ -451,6 +458,7 @@ function readForm() {
   const body = {
     total: parseInt($('f-total').value, 10),
     bots: parseInt($('f-bots').value, 10),
+    bot_level: $('f-bot-level').value || 'novice',
     start_seeds: parseInt($('f-seeds').value, 10),
     game_port: parseInt($('f-port').value, 10),
     // 【v0.49】可选规则集：界面只报"勾没勾"，具体值由元数据的 on/off 决定

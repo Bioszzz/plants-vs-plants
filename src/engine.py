@@ -2698,6 +2698,12 @@ class Game:
         water = [p for p in self.players
                  if p.alive and p.field is not None and self._water_budget(p) > 0
                  and (p in self.released or p in _hk)]
+        # 「自动装甲」开着 → 加固题已取消；只留仍要问「抵命」的人，
+        # 免得整批只剩一个空标题（_declare_water 内部会跳过加固段）。
+        if self._auto_armor_on():
+            water = [p for p in water
+                     if p.field.spec.cost_hp > 0
+                     and p.field.spec.name in WATER_FUELS]
         friend_qs, friend_ctx = self._friend_questions()
         revivers = [p for p in self.players
                     if p.alive and p in self.released and p.field is not None
@@ -2717,6 +2723,10 @@ class Game:
         self._declare_revive(revivers)
         self._absorb_declare_all()
         self._batch_end()
+
+    def _auto_armor_on(self):
+        """可选规则「自动装甲」：唯一读点（默认关 = 传统声明期加固）。"""
+        return bool(self.rules.get("auto_armor", DEFAULT_RULES["auto_armor"]))
 
     def _water_budget(self, p):
         """本回合能花的【水】的上限 = 手上 + 本回合即将产出的那 +1（水滴草）。
@@ -2798,6 +2808,10 @@ class Game:
                              "（退血在【加血】那一步落地；若它没释放、被勾走，"
                              "改在勾取兑现时退）"
                              % (p.tag, p.field.spec.name))
+        # ★【v0.86】「自动装甲」开着时水滴加固不再声明（改在普通攻击削防将要
+        #   破防时自动触发，见 _auto_armor_guard）—— 这里连题都不出，只留抵命问。
+        if self._auto_armor_on():
+            return
         budgets = {}
         for p in water:
             b = self._water_budget(p)
@@ -4357,6 +4371,20 @@ class Game:
     #       · 结算阶段 _hook_pass 真把支配权转过去时，才把条件方案盖上去。
     #   ★ 顺序不能反：声明阶段就盖 = 代答（就是被否掉的那个）。
     # ==========================================================
+
+    def _charge_preview_text(self, spec, spent):
+        """充能询问框里「充 X 颗会变成什么」的预览文案（纯计算，不改场面）。
+
+        ★ 与 _do_charge / _charge_report 同口径：阈值充能直接问
+          _threshold_charge_effect，普通充能问 spec.charge_line；界面只负责显示，
+          不在前端复制任何规则公式（前端输入 0~现有种子，逐项查表）。
+        """
+        spent = max(0, int(spent or 0))
+        if spec.threshold_charge is not None:
+            fang, bao, flash = self._threshold_charge_effect(spec, spent)
+            return "分段充能：暴%d · 防%d%s" % (
+                bao, fang, " · 本回合带[闪电一击]" if flash else "")
+        return spec.charge_line(spent)
 
     def _charge_report(self, p, spent):
         """充能播报里那个括号 —— 必须是【算出来的真值】。
@@ -6071,6 +6099,9 @@ class Game:
             self.say("  但【%s】本回合已被击破，爆发打在空处（火种白攒）"
                      % f.spec.name)
             return
+        # 【v0.86】「自动装甲」：火种爆发也是普通削防（削防 4），将要破防时
+        # 同样按规则自动花水滴补防（旧版预声明加固也能挡它，不能因换规则少挡）。
+        self._auto_armor_guard(f, FIRE_BURST_BAO)
         f.fang -= FIRE_BURST_BAO
         if f.fang < 0:
             f.broken = True
@@ -6652,6 +6683,57 @@ class Game:
             eff = max(0, eff + getattr(defender, "fang_aux_tomato", 0))
         return eff
 
+    def _auto_armor_guard(self, defender, cut):
+        """【v0.86】「自动装甲」：普通攻击削防将要把这株打穿时，自动花水滴补防御。
+
+        口径（用户 2026-12-20）：
+          · 只在【普通削防】这一步、`fang - cut < 0` 真要破防时触发；
+            穿透 / 无视标签 / 特殊克制 / 噬魂 / [不破防] 本来就不看水滴，
+            预声明加固时也帮不上忙，所以不触发。
+          · 默认花【刚好补到这一击不破防】的水滴数（1 滴 = 1 点辅助防 P₁）；
+            水滴不够补足缺口 → 不花（补一半仍会破防，不白扔水）。
+          · 已经 broken 的植物不再触发；未释放 / 不归本回合结算的植物没有水可用
+            （与旧口径“只有释放了的人才能用水滴”一致）。
+        ★ 将来板栗、鸭梨等「随机防御 / 自动触发防御」接入时，统一从这个触发点扩展，
+          不要在 resolve_hit 里再写第二套——这是「自动装甲」规则的唯一落点。
+        返回实际补进去的防御值（0 = 没触发）。
+        """
+        if not self._auto_armor_on():
+            return 0
+        if defender.broken or defender.inert:
+            return 0
+        p = defender.player
+        if p.field is not defender or p not in self._acting_set():
+            return 0
+        need = cut - defender.fang          # 只有 > 0 才是这一击会打穿
+        if need <= 0 or p.water <= 0:
+            return 0
+        name = defender.spec.name
+
+        def _emit(msg):
+            # 自动装甲会真扣玩家的水滴 / 改变破防结果 —— 不能被连击 summary
+            # 的 _quiet 顺手吞掉（否则战报只说“共削防2”，看不出花了水）。
+            keep = self._quiet
+            self._quiet = None
+            try:
+                self.say(msg)
+            finally:
+                self._quiet = keep
+
+        if p.water < need:
+            _emit("  ◆ %s 的【%s】触发【自动装甲】：这一击需 %d 个水滴才补得住，"
+                  "现有 %d 个不足 → 不消耗（仍会破防）"
+                  % (p.tag, name, need, p.water))
+            return 0
+        p.water -= need
+        defender.fang += need
+        defender.fang_aux += need
+        _emit("  ◆ %s 的【%s】触发【自动装甲】：消耗 %d 个水滴 → 防御 +%d"
+              "（现有防 %d，其中辅助防 %d；剩余水滴 %d）"
+              % (p.tag, name, need, need, defender.fang, defender.fang_aux,
+                 p.water))
+        return need
+
     def resolve_hit(self, attacker, defender, atk=None):
         """一次命中的结算，判定顺序：
            植物免疫 → 同级免疫 → 属性免疫 → ★超防闸门【v0.23】
@@ -6834,6 +6916,8 @@ class Game:
         #   充能与否、打第几发，用的都是同一个数。atk 不为 None 时（溅射派生的那一击）
         #   用派生数据自己的 bao（= 暴2），不走 field.bao。
         cut = a.bao if atk is not None else attacker.bao
+        # 【v0.86】「自动装甲」：这一击会破防时，先自动用守方玩家的水滴补辅助防。
+        self._auto_armor_guard(defender, cut)
         # 【v0.23】能走到这里 = 守方【没有】超防，或者攻击方标了"无视超防"。
         #   所以这里不用再判超防 —— 闸门统一在上面那一处（super_def_blocked）。
         defender.fang -= cut
@@ -7140,13 +7224,15 @@ class Game:
             # 【v0.37】summary 时另抓一份"本发前 / 本发后"的差异来记账。
             if summary:
                 st = stats.setdefault(t.idx, {"hits": 0, "cut": 0, "broke": False,
-                                              "dmg": 0, "seeds": 0})
+                                              "dmg": 0, "seeds": 0, "auto": 0})
                 fang0 = t.field.fang
                 pend0 = self._pending_dmg.get(t, 0)
                 sd0 = p.seeds
+                w0 = t.water
                 dealt = self.resolve_hit(attacker, t.field)
                 st["hits"] += 1
                 st["cut"] += fang0 - t.field.fang
+                st["auto"] += max(0, w0 - t.water)
                 if t.field.broken:
                     st["broke"] = True
                 st["dmg"] += self._pending_dmg.get(t, 0) - pend0
@@ -7173,6 +7259,8 @@ class Game:
                 bits = ["%d 发" % st["hits"]]
                 if st["cut"]:
                     bits.append("共削防%d" % st["cut"])
+                if st["auto"]:
+                    bits.append("自动装甲耗 %d 水滴" % st["auto"])
                 if st["broke"]:
                     bits.append("打穿防御")
                 elif not st["cut"]:
@@ -7655,10 +7743,14 @@ class Game:
         seeds = p.seeds
         if cond:
             seeds = int(getattr(p.field, "pre_charge_seeds", seeds))
+        max_preview = min(max(0, int(seeds)), 200)
+        preview = [{"x": x, "text": self._charge_preview_text(spec, x)}
+                   for x in range(0, max_preview + 1)]
         return Question(
             "charge", by or p, self,
             own={"from": p.tag, "seeds": seeds, "plant": spec.name,
                  "hint": spec.charge_hint,
+                 "preview": preview,
                  "proxy": self._proxy_label(
                      p, by, "你要让它充几颗？（扣的是它的种子）", cond=cond)},
             validate=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0)

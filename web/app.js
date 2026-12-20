@@ -1156,6 +1156,11 @@ function renderRelease(ev) {
   bindPick('.btn', ev);
 }
 
+// 数字输入框的自绘上下箭头（充能 / 水滴加固共用）：颜色随皮肤变量走，
+// 不用浏览器默认的白色 spinner。
+const UP_ICON = '<svg viewBox="0 0 10 6" width="9" height="6" aria-hidden="true"><path d="M1 5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const DOWN_ICON = '<svg viewBox="0 0 10 6" width="9" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 function renderCharge(ev) {
   const own = ev.own || {};
   const seeds = own.seeds || 0;
@@ -1166,17 +1171,72 @@ function renderCharge(ev) {
   // 【v0.70】被[勾取]的充能植物由勾取者代答 —— 不写出来玩家会以为是自己的植物。
   //   own.proxy 由引擎生成（_proxy_label），前端只负责显示，不做规则判断。
   const proxy = own.proxy || '';
+  // 引擎按「充 X 颗会变成什么」逐项算好的预览（own.preview），前端只查表显示。
+  const previewMap = {};
+  (own.preview || []).forEach(p => {
+    if (p && p.x !== undefined) previewMap[String(p.x)] = String(p.text || '');
+  });
+  const upIcon = UP_ICON;
+  const downIcon = DOWN_ICON;
   setDeck(qfrom(own) + '<div class="qtip">充能</div>' +
     (proxy ? '<div class="qsub devour-hint">★ ' + esc(proxy) + '</div>' : '') +
-    '<div class="qsub">' + hint + '。现有 ' + seeds +
-    ' 颗种子；充能数超过现有种子会【整次作废】，视为充能 0。</div>' +
-    '<div class="numrow"><input id="num" type="number" min="0" max="' + seeds + '" value="0">' +
-    '<button class="btn primary" id="ok">确定</button></div>');
-  $('ok').onclick = () => {
-    let v = parseInt($('num').value, 10);
-    if (isNaN(v) || v < 0) v = 0;
-    answer(v);
+    '<div class="qsub charge-formula"><b>公式 / 效果：</b>' + esc(hint) + '</div>' +
+    '<div class="qsub">现有 ' + seeds +
+    ' 颗种子；最多充 ' + seeds + ' 颗（超过现有种子会【整次作废】，这里已限制上限）。</div>' +
+    '<div class="qsub charge-preview" id="cprev"></div>' +
+    '<div class="numrow"><span class="stepper">' +
+    '<input id="num" type="number" min="0" max="' + seeds + '" value="0">' +
+    '<span class="stepbtns">' +
+    '<button class="stepbtn" id="stepUp" type="button" title="+1" aria-label="增加一颗种子">' + upIcon + '</button>' +
+    '<button class="stepbtn" id="stepDown" type="button" title="-1" aria-label="减少一颗种子">' + downIcon + '</button>' +
+    '</span></span>' +
+    '<button class="btn" id="full" type="button"' + (seeds > 0 ? '' : ' disabled') + '>充满</button>' +
+    '<button class="btn primary" id="ok" type="button">确定</button></div>');
+  // 输入值硬限制在 [0, seeds]，并实时显示充能后的效果预览。
+  const syncChargeUi = (v) => {
+    const prev = $('cprev');
+    if (prev) {
+      prev.innerHTML = '计算结果（充 ' + v + ' 颗）：<b>' +
+        esc(previewMap[String(v)] || '—') + '</b>';
+    }
+    if ($('stepUp')) $('stepUp').disabled = (v >= seeds);
+    if ($('stepDown')) $('stepDown').disabled = (v <= 0);
   };
+  const normCharge = () => {
+    const el = $('num');
+    let v = parseInt(el.value, 10);
+    if (isNaN(v) || v < 0) v = 0;
+    if (v > seeds) v = seeds;
+    el.value = String(v);
+    syncChargeUi(v);
+    return v;
+  };
+  $('num').addEventListener('input', () => {
+    const v = parseInt($('num').value, 10);
+    if (!isNaN(v)) syncChargeUi(Math.max(0, Math.min(seeds, v)));
+  });
+  $('num').addEventListener('change', normCharge);
+  $('stepUp').onclick = () => {
+    const el = $('num');
+    let v = parseInt(el.value, 10);
+    if (isNaN(v)) v = 0;
+    el.value = String(Math.min(seeds, Math.max(0, v + 1)));
+    syncChargeUi(parseInt(el.value, 10));
+  };
+  $('stepDown').onclick = () => {
+    const el = $('num');
+    let v = parseInt(el.value, 10);
+    if (isNaN(v)) v = 0;
+    el.value = String(Math.min(seeds, Math.max(0, v - 1)));
+    syncChargeUi(parseInt(el.value, 10));
+  };
+  $('full').onclick = () => {
+    $('num').value = String(seeds);
+    syncChargeUi(seeds);
+    $('num').focus();
+  };
+  $('ok').onclick = () => answer(normCharge());
+  syncChargeUi(0);
 }
 
 function targetSub(c, noTeam) {
@@ -1547,14 +1607,47 @@ function renderWaterDef(ev) {
   const w = ev.own.water;
   setDeck('<div class="qtip">水滴加固：1 个水滴 = +1 防御</div>' +
     '<div class="qsub">现有水滴 ' + w + ' · 当前防御 ' + ev.own.fang + '</div>' +
-    '<div class="numrow"><input id="num" type="number" min="0" max="' + w + '" value="0">' +
-    '<button class="btn primary" id="ok">确定</button></div>');
-  $('ok').onclick = () => {
-    let v = parseInt($('num').value, 10);
+    '<div class="numrow"><span class="stepper">' +
+    '<input id="num" type="number" min="0" max="' + w + '" value="0">' +
+    '<span class="stepbtns">' +
+    '<button class="stepbtn" id="stepUp" type="button" title="+1" aria-label="增加一个水滴">' + UP_ICON + '</button>' +
+    '<button class="stepbtn" id="stepDown" type="button" title="-1" aria-label="减少一个水滴">' + DOWN_ICON + '</button>' +
+    '</span></span>' +
+    '<button class="btn primary" id="ok" type="button">确定</button></div>');
+  const syncWaterUi = (v) => {
+    if ($('stepUp')) $('stepUp').disabled = (v >= w);
+    if ($('stepDown')) $('stepDown').disabled = (v <= 0);
+  };
+  const normWater = () => {
+    const el = $('num');
+    let v = parseInt(el.value, 10);
     if (isNaN(v) || v < 0) v = 0;
     if (v > w) v = w;
-    answer(v);
+    el.value = String(v);
+    syncWaterUi(v);
+    return v;
   };
+  $('num').addEventListener('input', () => {
+    const v = parseInt($('num').value, 10);
+    if (!isNaN(v)) syncWaterUi(Math.max(0, Math.min(w, v)));
+  });
+  $('num').addEventListener('change', normWater);
+  $('stepUp').onclick = () => {
+    const el = $('num');
+    let v = parseInt(el.value, 10);
+    if (isNaN(v)) v = 0;
+    el.value = String(Math.min(w, Math.max(0, v + 1)));
+    syncWaterUi(parseInt(el.value, 10));
+  };
+  $('stepDown').onclick = () => {
+    const el = $('num');
+    let v = parseInt(el.value, 10);
+    if (isNaN(v)) v = 0;
+    el.value = String(Math.min(w, Math.max(0, v - 1)));
+    syncWaterUi(parseInt(el.value, 10));
+  };
+  $('ok').onclick = () => answer(normWater());
+  syncWaterUi(0);
 }
 
 /* ---------- 小工具 ---------- */

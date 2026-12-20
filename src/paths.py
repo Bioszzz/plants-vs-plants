@@ -5,7 +5,7 @@
 
     <项目>/.userdata/          要保留的个人数据，SSH 能 cat，不进 git
         names.json             玩家名与最近用过的名字
-        对局录像/               录像库（含 _测试样例/）
+        对局录像/               录像库（按房间子文件夹；含 _测试样例/）
     <项目>/.cache/             可随时清的临时数据，不进 git
         options.json           选项缓存（浏览器 localStorage 的替代品）
         crash.log              安卓壳回流的崩溃原文
@@ -70,8 +70,25 @@ OPTIONS_FILE = os.path.join(CACHE_DIR, "options.json")
 # 【v0.83.5】options.json 的读-改-写要串起来（见 save_options 的注释）。
 _OPT_LOCK = threading.RLock()
 CRASH_LOG = os.path.join(CACHE_DIR, "crash.log")
+DESKTOP_SKIN_FILE = os.path.join(CACHE_DIR, "desktop-skin.txt")
 BACKUP_DIR = os.path.join(CACHE_DIR, "_backup")
 UPDATE_TMP = os.path.join(CACHE_DIR, "_update_tmp")
+
+
+def desktop_skin():
+    """桌面壳当前皮肤（green / slate / obsidian）。
+
+    ★ 给桌面壳业务页的初始化脚本通过 GET /api/skin 读取：WebView 的
+      with_initialization_script 是在建 WebView 时写死的，换完皮肤后页面一刷新/
+      跳转就会拿回建窗时的旧皮肤（看起来像「偶现恢复默认色」）。改读盘里的
+      当前值，任何导航都能拿到最新皮肤。文件不存在/非法值一律回落 green。
+    """
+    try:
+        with open(DESKTOP_SKIN_FILE, "r", encoding="utf-8") as f:
+            s = f.read().strip()
+    except OSError:
+        s = ""
+    return s if s in ("green", "slate", "obsidian") else "green"
 
 # 【2026-12-03】安卓壳端口回传：服务端 pick_port 后把真实端口写进这里，
 # 壳用 Termux cat 读回。四个入口各一份，避免互相覆盖。

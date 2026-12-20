@@ -14,7 +14,7 @@
 """
 import sys
 
-from bots import BotController
+from bots import make_bot, normalize_bot_level, bot_levels
 from console_ui import ConsoleController
 from engine import Game
 from plants_data import DEFAULT_RULES, RULE_OPTIONS, rules_of
@@ -35,12 +35,26 @@ def main():
     print("每回合：出牌 → 公示 → 博弈（是否释放/选目标）→ 结算。")
     n = ask_int("玩家人数（2-8，回车默认2）：", 2, 8, 2)
     controllers = []
+    seat_types = []
     for i in range(n):
         t = input("player%d 是 人类(h) 还是 电脑(b)？（回车默认h）：" % (i + 1)).strip().lower()
-        if t == "b":
-            controllers.append(BotController())
-        else:
-            controllers.append(ConsoleController())
+        seat_types.append("bot" if t == "b" else "human")
+    bot_level = "novice"
+    if "bot" in seat_types:
+        labs = " / ".join("%d %s" % (i + 1, lab)
+                          for i, (_v, lab) in enumerate(bot_levels()))
+        while True:
+            s = input("电脑强度（%s，回车默认1 初级）：" % labs).strip()
+            if s == "":
+                bot_level = "novice"
+                break
+            if s.isdigit() and 1 <= int(s) <= len(bot_levels()):
+                bot_level = bot_levels()[int(s) - 1]["value"]
+                break
+            print("请输入 1-%d 的数字。" % len(bot_levels()))
+    bot_level = normalize_bot_level(bot_level)
+    for st in seat_types:
+        controllers.append(make_bot(bot_level) if st == "bot" else ConsoleController())
     # 【v0.22】开局种子（全场统一）：默认 0 = 空手起手，和以前完全一样。
     #   为什么要有它：开局种子为 0 时人人第一回合只能出种子，开局千篇一律
     #   （原稿的思路见 Python游戏开发优势.txt）。给几颗种子，第一回合就有选择。
