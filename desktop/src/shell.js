@@ -300,35 +300,178 @@
       if (adv) { setView(false); return true; }
       return false;
     };
-    function clampZoom(v) {
-      v = parseInt(v, 10);
-      if (!isFinite(v)) v = 150;
-      v = Math.round(v / 5) * 5;
-      return Math.max(50, Math.min(200, v));
-    }
-    function applyZoomControl(v, send) {
-      var range = document.getElementById('zoom-range');
-      var val = document.getElementById('zoom-val');
-      var p = clampZoom(v);
-      if (range) range.value = String(p);
-      if (val) val.textContent = p + '%';
-      if (send) ipc('settings:zoom:' + p);
-      return p;
-    }
-    onReady(function () {
-      var range = document.getElementById('zoom-range');
-      var zreset = document.getElementById('zoom-reset');
-      var def = zreset ? clampZoom(zreset.getAttribute('data-default')) : 150;
-      if (range) {
-        range.addEventListener('input', function () { applyZoomControl(range.value, true); });
-        range.addEventListener('change', function () { applyZoomControl(range.value, true); });
+    function renderZoomPreview(p) {
+      var inner = document.getElementById('zoom-preview-inner');
+      var tag = document.getElementById('zoom-preview-tag');
+      if (inner) {
+        var scale = p / 100;
+        // 预览框按 1280×782 窗口等比缩小：首页正文 max-width 760px、左右 padding 24px。
+        var baseW = 420;
+        var maxContent = 760 / 1280 * baseW;
+        var pad = 48 / 1280 * baseW;
+        var logicalW = Math.min(maxContent, baseW / scale - pad);
+        inner.style.width = logicalW + 'px';
+        inner.style.transform = 'scale(' + scale + ')';
       }
-      Array.prototype.forEach.call(document.querySelectorAll('[data-zoom]'), function (b) {
-        b.addEventListener('click', function () {
-          applyZoomControl(clampZoom(range ? range.value : 150) + parseInt(b.getAttribute('data-zoom'), 10), true);
+      if (tag) tag.textContent = '预览 ' + p + '%';
+    }
+    window.__pvpZoomPreview = renderZoomPreview;
+    function renderUpdate(s) {
+      if (!s) return;
+      var st = document.getElementById('upd-status');
+      var chk = document.getElementById('upd-check');
+      var inst = document.getElementById('upd-install');
+      var notes = document.getElementById('upd-notes');
+      if (st) st.textContent = s.message || '';
+      if (chk) {
+        chk.disabled = !!s.check_disabled;
+        chk.textContent = s.check_label || '检查更新';
+      }
+      if (inst) {
+        if (s.action === 'download' || s.action === 'apply') {
+          inst.style.display = '';
+          inst.disabled = false;
+          inst.textContent = s.action_label || (s.action === 'apply' ? '重启并更新' : '下载更新');
+        } else {
+          inst.style.display = 'none';
+        }
+      }
+      if (notes) {
+        if (s.notes) {
+          notes.style.display = '';
+          notes.textContent = s.notes;
+        } else {
+          notes.style.display = 'none';
+          notes.textContent = '';
+        }
+      }
+    }
+    var lastUpdate = null;
+    window.__pvpUpdate = function (s) {
+      lastUpdate = s;
+      renderUpdate(s);
+    };
+    onReady(function () {
+      if (lastUpdate) renderUpdate(lastUpdate);
+      var card = document.getElementById('zoom-card');
+      if (card) {
+        var zstate = {
+          step: parseInt(card.getAttribute('data-step'), 10) || 5,
+          boundMin: parseInt(card.getAttribute('data-bound-min'), 10) || 25,
+          boundMax: parseInt(card.getAttribute('data-bound-max'), 10) || 400,
+          defMin: parseInt(card.getAttribute('data-zoom-default-min'), 10) || 50,
+          defMax: parseInt(card.getAttribute('data-zoom-default-max'), 10) || 200,
+          min: parseInt(card.getAttribute('data-zoom-min'), 10) || 50,
+          max: parseInt(card.getAttribute('data-zoom-max'), 10) || 200,
+          value: parseInt(card.getAttribute('data-zoom'), 10) || 150,
+          def: parseInt(card.getAttribute('data-zoom-default'), 10) || 150
+        };
+        var range = document.getElementById('zoom-range');
+        var num = document.getElementById('zoom-num');
+        var val = document.getElementById('zoom-val');
+        var rbtn = document.getElementById('zoom-range-btn');
+        var rbox = document.getElementById('zoom-range-box');
+        var rmin = document.getElementById('zoom-range-min');
+        var rmax = document.getElementById('zoom-range-max');
+        var rok = document.getElementById('zoom-range-ok');
+        var rdef = document.getElementById('zoom-range-def');
+        var rerr = document.getElementById('zoom-range-err');
+        var rhint = document.getElementById('zoom-range-hint');
+        var zreset = document.getElementById('zoom-reset');
+        function roundZoom(v) {
+          var n = parseInt(v, 10);
+          if (!isFinite(n)) return zstate.def;
+          return Math.round(n / zstate.step) * zstate.step;
+        }
+        function clampZoomTo(v, lo, hi) {
+          return Math.max(lo, Math.min(hi, roundZoom(v)));
+        }
+        function syncZoomControls(p) {
+          p = clampZoomTo(p, zstate.min, zstate.max);
+          zstate.value = p;
+          if (range) {
+            range.min = String(zstate.min);
+            range.max = String(zstate.max);
+            range.value = String(p);
+          }
+          if (num) {
+            num.min = String(zstate.min);
+            num.max = String(zstate.max);
+            num.value = String(p);
+          }
+          if (val) val.textContent = p + '%';
+          if (rbtn) rbtn.textContent = zstate.min + '~' + zstate.max;
+          if (rhint) rhint.textContent = '滑杆量程 ' + zstate.min + '%–' + zstate.max + '%（步进 ' + zstate.step + '%）';
+          renderZoomPreview(p);
+        }
+        function applyZoomControl(v, send) {
+          var p = clampZoomTo(v, zstate.min, zstate.max);
+          syncZoomControls(p);
+          if (send) ipc('settings:zoom:' + p);
+          return p;
+        }
+        function openRangeEditor() {
+          if (!rbox) return;
+          var show = rbox.style.display === 'none';
+          if (show) {
+            if (rmin) rmin.value = String(zstate.min);
+            if (rmax) rmax.value = String(zstate.max);
+            if (rerr) rerr.textContent = '';
+            rbox.style.display = '';
+            if (rmin) rmin.focus();
+          } else {
+            rbox.style.display = 'none';
+          }
+        }
+        function applyZoomRange(loRaw, hiRaw) {
+          var lo = parseInt(loRaw, 10);
+          var hi = parseInt(hiRaw, 10);
+          if (isFinite(lo)) lo = Math.round(lo / zstate.step) * zstate.step;
+          if (isFinite(hi)) hi = Math.round(hi / zstate.step) * zstate.step;
+          if (!isFinite(lo) || !isFinite(hi) || lo < zstate.boundMin || hi > zstate.boundMax || lo >= hi) {
+            if (rerr) rerr.textContent = '量程需满足 ' + zstate.boundMin + '% ≤ 最小 < 最大 ≤ ' + zstate.boundMax + '%';
+            return;
+          }
+          zstate.min = lo;
+          zstate.max = hi;
+          if (rerr) rerr.textContent = '';
+          if (rbox) rbox.style.display = 'none';
+          ipc('settings:zoom-range:' + lo + ':' + hi);
+          var prev = zstate.value;
+          var p = clampZoomTo(prev, lo, hi);
+          syncZoomControls(p);
+          if (p !== prev) ipc('settings:zoom:' + p);
+        }
+        if (range) {
+          range.addEventListener('input', function () { applyZoomControl(range.value, true); });
+          range.addEventListener('change', function () { applyZoomControl(range.value, true); });
+        }
+        if (num) {
+          num.addEventListener('change', function () { applyZoomControl(num.value, true); });
+          num.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+              applyZoomControl(num.value, true);
+              num.blur();
+            }
+          });
+        }
+        if (rbtn) rbtn.addEventListener('click', openRangeEditor);
+        if (rok) rok.addEventListener('click', function () {
+          applyZoomRange(rmin ? rmin.value : zstate.min, rmax ? rmax.value : zstate.max);
         });
-      });
-      if (zreset) zreset.addEventListener('click', function () { applyZoomControl(def, true); });
+        if (rdef) rdef.addEventListener('click', function () {
+          applyZoomRange(zstate.defMin, zstate.defMax);
+        });
+        [rmin, rmax].forEach(function (inp) {
+          if (!inp) return;
+          inp.addEventListener('input', function () { if (rerr) rerr.textContent = ''; });
+          inp.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') applyZoomRange(rmin ? rmin.value : zstate.min, rmax ? rmax.value : zstate.max);
+          });
+        });
+        if (zreset) zreset.addEventListener('click', function () { applyZoomControl(zstate.def, true); });
+        syncZoomControls(zstate.value);
+      }
       Array.prototype.forEach.call(document.querySelectorAll('.theme'), function (b) {
         b.addEventListener('click', function () {
           var t = b.getAttribute('data-opt');

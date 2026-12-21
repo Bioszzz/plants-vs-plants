@@ -12,7 +12,7 @@
   （crate：tao 0.38 / wry 0.58 / serde_json / build 依赖 winres；本机 cargo 缓存里都有，可加 `CARGO_NET_OFFLINE=true`）
 - 运行：双击 `desktop\桌面版.bat`，或直接跑 exe
   - `--entry webui|host|lab|codex` 启动后直接进某个入口
-  - `--root <项目根>` 指定项目目录（默认从 exe 位置往上找到有 `webui.py` 的那层）
+  - `--root <项目根>` 指定项目目录（默认从 exe 位置往上找到有 `src/webui.py` 的那层）
   - 环境变量：`PVP_PYTHON` 指定 python.exe；`PVP_ROOT` 同 `--root`
 - 图标：`python desktop/make_icon.py` 重新生成 `icon.ico` 与 `src/icon_rgba.bin`（纯标准库）
 
@@ -20,7 +20,8 @@
 
 | 文件 | 作用 |
 |---|---|
-| `src/main.rs` | 全部壳逻辑：实例与标签分离管理 / 入口启动与停止、重开、移除 / 试玩台座位轮询 / 首页状态推送 / 窗口 IPC / 清理与重排 |
+| `src/main.rs` | 全部壳逻辑：实例与标签分离管理 / 入口启动与停止、重开、移除 / 试玩台座位轮询 / 首页状态推送 / 窗口 IPC / 清理与重排 / 设置页「关于与更新」 |
+| `src/update.rs` | 桌面壳自动更新：查 Gitee Release 的 `desktop.json`、下载/校验整包（SHA-256 + zip 结构）、重启时由隐藏 PowerShell 脚本覆盖并重启 |
 | `src/tabs.html` | 顶部标签栏（38px）：`#tabs` 横向滚动、`#wbtns` 三个窗口按钮（图标同 git-graph-writer，最大化后切「还原」双框）、空白处拖动/双击最大化；**无内联 script** |
 | `src/home.html` | 首页（四张入口卡片 + 每张卡下的实例列表/状态/管理按钮），**一段 `<script>` 都没有**，原因见下 |
 | `src/shell.js` | `with_initialization_script` 注入脚本：标签栏画标签 / 首页按状态渲染实例列表并派发按钮命令 / 业务页只打 `__PVP_SHELL__` |
@@ -44,7 +45,7 @@
 
 ## 怎么跟四个入口配合
 
-- 启动参数：`webui.py --port 8000 --no-browser`、`netserver.py`（无参=控制台模式）、
+- 启动参数：`src/webui.py --port 8000 --no-browser`、`src/netserver.py`（无参=控制台模式）、
   `playtest.py --port 8300 --no-browser`、`codex_server.py --port 8400 --no-browser`
   （端口被占各自 script 的 pick_port 会后移，所以多开不会撞）
 - **实例级端口文件**：壳给每个子进程设环境变量 `PVP_PORT_TAG=<入口>-<序号>`（如 `webui-2`），
@@ -89,14 +90,34 @@
     `document.documentElement` 可能还是 null。业务页现在同步读本机服务 `GET /api/skin`（读
     `.cache/desktop-skin.txt`）并在 DOM 就绪后补写 `data-theme`，换肤后刷新/跳转不会再回默认绿。
     新加本机 HTTP 服务时记得也挂上 `/api/skin`（见 paths.desktop_skin()）。
-13. **首页默认缩放与窗口图标状态**：默认 150%（`.cache/desktop-zoom.txt`，设置页可调 50%–200% 并「恢复默认」），
+13. **首页默认缩放与窗口图标状态**：默认 150%（`.cache/desktop-zoom.txt`；量程存 `.cache/desktop-zoom-range.txt`，默认 50%–200%、可在 25%–400% 内自定义，步进 5%），
+    入口在设置页「高级设置 → 首页显示」，卡片里带实时缩放预览、滑杆/数字输入和量程按钮（点量程可改最小/最大与恢复默认量程）。
     **只缩放首页**；业务页、标签栏与设置页保持 100%。只对当前可见的首页 WebView 调 `zoom()`，切回首页时由
     `sync_visibility()` 补设。最大化图标不能只靠点击翻转：`App::sync_max_button()` 在 Resized 时用
     `window.is_maximized()` 回写标签栏图标（双击标题栏 / Win+↑ 等系统操作也会同步）。
 
+## 桌面壳自动更新
+
+- 桌面壳启动时会在后台自动检查一次，设置页「关于与更新」也会显示状态并提供「检查更新 / 下载更新 / 重启并更新」。
+  更新源就是 Gitee 仓库 `Bioszzz/plants-vs-plants` 的最新 Release（和游戏本体更新同一个仓库）。
+- Release 里额外挂一个 `desktop.json`（由 `tools/make_release.py --desktop` 在打桌面包时一起生成并上传）：
+  `shell_version`（读 `desktop/Cargo.toml`）、`game_version`、`zip`、`zip_size`、`sha256`、`notes`。
+  桌面壳用自身 `SHELL_VERSION` 与 `game_version` 比较：壳版本更高，或壳相同但游戏版本更高时提示更新；
+  本地壳版本更高时不会反向降级。
+- 下载用 Windows 自带的 `curl.exe`，解压/列目录用 Windows 自带的 `tar.exe`（都需要 Windows 10 1803+）；
+  下载后校验大小、SHA-256、单顶层目录、`pvp-desktop.exe`（PE 头）与必要文件，再暂存到 `.cache/desktop-update/stage/`。
+- 点「重启并更新」会先停掉当前实例，再由隐藏的 PowerShell 脚本等旧进程退出后把暂存目录内容覆盖回项目根目录并启动新的
+  `pvp-desktop.exe`；复制时跳过 `.userdata` / `.cache` / `.git`，不删除用户数据和其他未在包内的文件。
+  失败会把错误写到 `.cache/desktop-update-error.log` 并尽量重新启动旧 exe。
+- 开发环境（exe 在 `desktop/target/release/`，不在项目根目录）只允许检查，不执行自动替换，避免覆盖仓库。
+  手动联网验收：`cargo test --release live_check_and_stage -- --ignored --nocapture`。
+
 ## 边界
 
-- 不进游戏发布 zip（留在公开仓库的 `desktop/` 与主库 dev，玩家更新包只放游戏本体）
+- 不进游戏本体发行 zip / 增量补丁（留在公开仓库的 `desktop/` 与主库 dev，玩家自动更新只更新游戏本体）
+- 桌面版单独打一个 zip 挂 Release 附件：`游戏本体发行包全部内容 + 根目录 pvp-desktop.exe`，不带 `.bat`；
+  打包/补传命令：`python tools/make_release.py --desktop-only`（加 `--publish --gitee` 上传到已有同版本 Release，
+  同时上传 `desktop.json` 更新清单）
 - 2026-12-19 对齐安卓壳：顶部固定「首页」标签 + 右上角 ⚙（窗口按钮仍固定最右）；设置弹层覆盖内容区不切标签；三套皮肤复用主库 `shell-ui/theme.css`（默认植物绿 / 蓝灰 / Obsidian 紫灰，保存到 `.cache/desktop-skin.txt`）；首页改为与安卓同结构的四张服务卡。
 - 壳前端共用资源：主库 `shell-ui/`（`theme.css` 已被两端引用；`docs.js` 已用于安卓站内文档，桌面文档面板待接入）。
 - 验收方式：可设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`，用 CDP 直接点页面/截图

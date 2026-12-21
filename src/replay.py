@@ -422,7 +422,7 @@ def find_replays():
             if not rid:
                 continue
             _scan_flat_json(sub, rid, out)
-    root = os.path.dirname(os.path.abspath(__file__))
+    root = paths.BASE_DIR
     if os.path.isdir(root):
         try:
             roots = os.listdir(root)

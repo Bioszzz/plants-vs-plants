@@ -37,6 +37,8 @@ use wry::{
     Rect, WebView, WebViewBuilder,
 };
 
+mod update;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
@@ -58,9 +60,13 @@ const TABBAR_H: f64 = 38.0;
 const HOME_TAB: u32 = 1;
 /// 首页默认内容缩放（与 16b0eb4 那版「好看的默认比例」一致）。
 /// 只作用于首页；业务页、标签栏、设置页保持 100%。设置页可调并落盘，改坏能恢复默认。
+/// 滑杆量程可在 [25, 400] 内自定义，默认 [50, 200]，步进 5%。
 const DEFAULT_ZOOM_PCT: u32 = 150;
-const ZOOM_MIN_PCT: u32 = 50;
-const ZOOM_MAX_PCT: u32 = 200;
+const ZOOM_DEFAULT_MIN_PCT: u32 = 50;
+const ZOOM_DEFAULT_MAX_PCT: u32 = 200;
+const ZOOM_BOUND_MIN_PCT: u32 = 25;
+const ZOOM_BOUND_MAX_PCT: u32 = 400;
+const ZOOM_STEP_PCT: u32 = 5;
 
 // ------------------------------------------------------------------ 入口
 
@@ -209,6 +215,20 @@ enum UserEvent {
     EntryReady { req: u64, entry: Entry, seq: u32, port: u16, child: Child },
     EntryFailed { req: u64, entry: Entry, seq: u32, err: String },
     Seats { key: String, busy: bool, seats: Vec<SeatInfo> },
+    UpdateChecked(Result<update::DesktopUpdate, String>),
+    UpdateDownloaded(Result<update::DownloadedUpdate, String>),
+}
+
+/// 设置页「关于与更新」里的状态机。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpdateUiState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Ready,
+    Error,
 }
 
 // ------------------------------------------------------------------ 小工具
@@ -264,17 +284,54 @@ fn save_skin(root: &Path, skin: &str) {
     let _ = std::fs::write(dir.join("desktop-skin.txt"), skin);
 }
 
-fn norm_zoom_pct(raw: i64) -> u32 {
-    let rounded = ((raw + 2) / 5) * 5;
-    rounded.clamp(ZOOM_MIN_PCT as i64, ZOOM_MAX_PCT as i64) as u32
+fn round_zoom_pct(raw: i64) -> i64 {
+    let step = ZOOM_STEP_PCT as i64;
+    ((raw + step / 2) / step) * step
 }
 
-fn load_zoom(root: &Path) -> u32 {
+fn norm_zoom_pct(raw: i64, min: u32, max: u32) -> u32 {
+    round_zoom_pct(raw).clamp(min as i64, max as i64) as u32
+}
+
+fn valid_zoom_range(min_raw: i64, max_raw: i64) -> Option<(u32, u32)> {
+    let min = round_zoom_pct(min_raw);
+    let max = round_zoom_pct(max_raw);
+    if min < ZOOM_BOUND_MIN_PCT as i64
+        || max > ZOOM_BOUND_MAX_PCT as i64
+        || min >= max
+    {
+        return None;
+    }
+    Some((min as u32, max as u32))
+}
+
+fn load_zoom_range(root: &Path) -> (u32, u32) {
+    std::fs::read_to_string(root.join(".cache").join("desktop-zoom-range.txt"))
+        .ok()
+        .and_then(|s| {
+            let mut it = s.split_whitespace();
+            let a = it.next()?.parse::<i64>().ok()?;
+            let b = it.next()?.parse::<i64>().ok()?;
+            valid_zoom_range(a, b)
+        })
+        .unwrap_or((ZOOM_DEFAULT_MIN_PCT, ZOOM_DEFAULT_MAX_PCT))
+}
+
+fn save_zoom_range(root: &Path, min: u32, max: u32) {
+    let dir = root.join(".cache");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("desktop-zoom-range.txt"),
+        format!("{} {}", min, max),
+    );
+}
+
+fn load_zoom(root: &Path, min: u32, max: u32) -> u32 {
     std::fs::read_to_string(root.join(".cache").join("desktop-zoom.txt"))
         .ok()
         .and_then(|s| s.trim().parse::<i64>().ok())
-        .map(norm_zoom_pct)
-        .unwrap_or(DEFAULT_ZOOM_PCT)
+        .map(|v| norm_zoom_pct(v, min, max))
+        .unwrap_or(DEFAULT_ZOOM_PCT.clamp(min, max))
 }
 
 fn save_zoom(root: &Path, pct: u32) {
@@ -304,13 +361,19 @@ fn tabs_html(skin: &str) -> String {
         .replace("{{SKIN}}", skin)
 }
 
-fn settings_html(root: &Path, skin: &str, zoom_pct: u32) -> String {
+fn settings_html(root: &Path, skin: &str, zoom_pct: u32, zoom_min: u32, zoom_max: u32) -> String {
     let ver = game_version(root);
     SETTINGS_HTML
         .replace("{{THEME_CSS}}", THEME_CSS)
         .replace("{{SKIN}}", skin)
         .replace("{{ZOOM}}", &zoom_pct.to_string())
         .replace("{{ZOOM_DEFAULT}}", &DEFAULT_ZOOM_PCT.to_string())
+        .replace("{{ZOOM_MIN}}", &zoom_min.to_string())
+        .replace("{{ZOOM_MAX}}", &zoom_max.to_string())
+        .replace("{{ZOOM_DEFAULT_MIN}}", &ZOOM_DEFAULT_MIN_PCT.to_string())
+        .replace("{{ZOOM_DEFAULT_MAX}}", &ZOOM_DEFAULT_MAX_PCT.to_string())
+        .replace("{{ZOOM_BOUND_MIN}}", &ZOOM_BOUND_MIN_PCT.to_string())
+        .replace("{{ZOOM_BOUND_MAX}}", &ZOOM_BOUND_MAX_PCT.to_string())
         .replace("{{ROOT_PATH}}", &root.display().to_string())
         .replace("{{GAME_VER}}", &ver)
         .replace("{{SHELL_VER}}", SHELL_VERSION)
@@ -337,14 +400,15 @@ fn find_root(cli: Option<PathBuf>) -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    // exe 位于 <root>\desktop\target\release\pvp-desktop.exe：往上找到 webui.py 所在目录
+    // exe 位于 <root>\desktop\target\release\pvp-desktop.exe 或发行包根目录：
+    // 往上找到 src/webui.py 所在目录（1.0 统一布局，不再认平铺根目录）
     if let Ok(exe) = std::env::current_exe() {
         let mut p = exe
             .parent()
             .map(|x| x.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
         for _ in 0..5 {
-            if p.join("webui.py").is_file() || p.join("src").join("webui.py").is_file() {
+            if p.join("src").join("webui.py").is_file() {
                 return p;
             }
             if !p.pop() {
@@ -442,12 +506,7 @@ fn spawn_entry_thread(
         let _ = std::fs::remove_file(&port_file);
 
         let mut cmd = Command::new(&py);
-        let src_script = root.join("src").join(entry.script());
-        let script_arg = if src_script.is_file() {
-            format!("src/{}", entry.script())
-        } else {
-            entry.script().to_string()
-        };
+        let script_arg = format!("src/{}", entry.script());
         cmd.current_dir(&root)
             .arg(&script_arg)
             .args(entry.script_args(reuse_port))
@@ -597,6 +656,8 @@ struct App {
     settings_open: bool,
     skin: String,
     zoom_pct: u32,
+    zoom_min: u32,
+    zoom_max: u32,
     tabs: Vec<Tab>,
     active: u32,
     next_tab: u32,
@@ -609,6 +670,11 @@ struct App {
     last_content_wh: (f64, f64),
     last_maximized: bool,
     proxy: EventLoopProxy<UserEvent>,
+    /// 桌面壳自动更新（设置页与启动时共用）
+    update_state: UpdateUiState,
+    update_err: String,
+    update_info: Option<update::DesktopUpdate>,
+    update_downloaded: Option<update::DownloadedUpdate>,
 }
 
 /// 标签栏占窗口顶部 38 逻辑像素
@@ -731,10 +797,31 @@ impl App {
     }
 
     fn set_zoom_pct(&mut self, raw: i64) {
-        let pct = norm_zoom_pct(raw);
+        let pct = norm_zoom_pct(raw, self.zoom_min, self.zoom_max);
         self.zoom_pct = pct;
         save_zoom(&self.root, pct);
         self.log(&format!("set_zoom pct={}", pct));
+        self.apply_home_zoom();
+    }
+
+    fn set_zoom_range(&mut self, min_raw: i64, max_raw: i64) {
+        let Some((min, max)) = valid_zoom_range(min_raw, max_raw) else {
+            self.log(&format!(
+                "set_zoom_range_reject min={} max={}",
+                min_raw, max_raw
+            ));
+            return;
+        };
+        self.zoom_min = min;
+        self.zoom_max = max;
+        save_zoom_range(&self.root, min, max);
+        self.log(&format!("set_zoom_range min={} max={}", min, max));
+        let pct = norm_zoom_pct(self.zoom_pct as i64, min, max);
+        if pct != self.zoom_pct {
+            self.zoom_pct = pct;
+            save_zoom(&self.root, pct);
+            self.log(&format!("set_zoom pct={}", pct));
+        }
         self.apply_home_zoom();
     }
 
@@ -794,6 +881,281 @@ impl App {
         }
     }
 
+    // ------------------------------------------------ 桌面壳自动更新
+    fn update_view_json(&self) -> serde_json::Value {
+        let shell = SHELL_VERSION.to_string();
+        let game = game_version(&self.root);
+        let info = self.update_info.as_ref();
+        let latest_shell = info.map(|i| i.shell_version.clone()).unwrap_or_default();
+        let latest_game = info.map(|i| i.game_version.clone()).unwrap_or_default();
+        let notes = info.map(|i| i.notes.clone()).unwrap_or_default();
+        let mut message = String::new();
+        let mut action = "none";
+        let mut action_label = "";
+        let mut check_label = "检查更新";
+        let mut check_disabled = false;
+        match self.update_state {
+            UpdateUiState::Idle => {
+                message = "启动时会自动检查；也可以点右侧「检查更新」。".to_string();
+            }
+            UpdateUiState::Checking => {
+                message = "正在检查桌面壳更新…".to_string();
+                check_label = "检查中…";
+                check_disabled = true;
+            }
+            UpdateUiState::UpToDate => {
+                match info {
+                    Some(i) if i.reason == "newer_local_shell" => {
+                        message = format!(
+                            "当前桌面壳 {} 比发行版页的 {} 新，保持现状。",
+                            shell, i.shell_version
+                        );
+                    }
+                    Some(i) if i.reason == "no_manifest" => {
+                        message = "当前发行版没有独立的桌面壳更新包，保持当前桌面壳；游戏本体仍可在「客户端」里更新。"
+                            .to_string();
+                    }
+                    Some(_) => {
+                        message = format!("已是最新：桌面壳 {} · 游戏 {}", shell, game);
+                    }
+                    None => {
+                        message = "已是最新，不用更新。".to_string();
+                    }
+                }
+            }
+            UpdateUiState::Available => {
+                if let Some(i) = info {
+                    if i.reason == "new_shell" {
+                        message = format!(
+                            "发现桌面壳新版本：{} → {}（游戏 {}）",
+                            shell, i.shell_version, i.game_version
+                        );
+                    } else {
+                        message = format!(
+                            "发现新版本：游戏 {} → {}（桌面壳 {}）",
+                            game, i.game_version, i.shell_version
+                        );
+                    }
+                }
+                action = "download";
+                action_label = "下载更新";
+                check_label = "重新检查";
+            }
+            UpdateUiState::Downloading => {
+                message = "正在下载并校验更新…".to_string();
+                check_label = "下载中…";
+                check_disabled = true;
+            }
+            UpdateUiState::Ready => {
+                message = format!(
+                    "更新已下载（桌面壳 {} · 游戏 {}），点下方按钮重启并生效。",
+                    latest_shell, latest_game
+                );
+                action = "apply";
+                action_label = "重启并更新";
+                check_label = "更新待安装";
+                check_disabled = true;
+            }
+            UpdateUiState::Error => {
+                if self.update_downloaded.is_some() {
+                    message = format!("安装准备失败：{}", self.update_err);
+                    action = "apply";
+                    action_label = "重试更新";
+                } else if info.is_some() {
+                    message = format!("下载更新失败：{}", self.update_err);
+                    action = "download";
+                    action_label = "重试下载";
+                } else {
+                    message = format!("检查更新失败：{}", self.update_err);
+                }
+                check_label = "重新检查";
+            }
+        }
+        serde_json::json!({
+            "state": match self.update_state {
+                UpdateUiState::Idle => "idle",
+                UpdateUiState::Checking => "checking",
+                UpdateUiState::UpToDate => "uptodate",
+                UpdateUiState::Available => "available",
+                UpdateUiState::Downloading => "downloading",
+                UpdateUiState::Ready => "ready",
+                UpdateUiState::Error => "error",
+            },
+            "message": message,
+            "notes": notes,
+            "shell_version": shell,
+            "game_version": game,
+            "latest_shell": latest_shell,
+            "latest_game": latest_game,
+            "action": action,
+            "action_label": action_label,
+            "check_label": check_label,
+            "check_disabled": check_disabled,
+        })
+    }
+
+    fn push_update_state(&self) {
+        // 同皮肤/首页：只推给可见的 WebView，隐藏时等 open_settings 再补。
+        if !self.settings_open {
+            return;
+        }
+        let v = self.update_view_json();
+        let js = format!(
+            "try{{window.__pvpUpdate&&window.__pvpUpdate({});}}catch(e){{}}",
+            v
+        );
+        let _ = self.settings_wv.evaluate_script(&js);
+    }
+
+    fn start_update_check(&mut self, auto: bool) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Downloading | UpdateUiState::Ready
+        ) {
+            return;
+        }
+        self.update_state = UpdateUiState::Checking;
+        self.update_err.clear();
+        self.update_info = None;
+        self.update_downloaded = None;
+        self.log(if auto {
+            "update_auto_check"
+        } else {
+            "update_check"
+        });
+        self.push_update_state();
+        let proxy = self.proxy.clone();
+        let shell = SHELL_VERSION.to_string();
+        let game = game_version(&self.root);
+        std::thread::spawn(move || {
+            let res = update::check(&shell, &game);
+            let _ = proxy.send_event(UserEvent::UpdateChecked(res));
+        });
+    }
+
+    fn on_update_checked(&mut self, res: Result<update::DesktopUpdate, String>) {
+        match res {
+            Ok(info) => {
+                self.log(&format!(
+                    "update_checked tag={} remote_shell={} remote_game={} available={} reason={}",
+                    info.release_tag, info.shell_version, info.game_version, info.available, info.reason
+                ));
+                self.update_state = if info.available {
+                    UpdateUiState::Available
+                } else {
+                    UpdateUiState::UpToDate
+                };
+                self.update_info = Some(info);
+                self.update_downloaded = None;
+                self.update_err.clear();
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "update_check_failed {}",
+                    e.replace(['\r', '\n'], " ")
+                ));
+                self.update_state = UpdateUiState::Error;
+                self.update_err = e;
+            }
+        }
+        self.push_update_state();
+    }
+
+    fn start_update_download(&mut self) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Downloading | UpdateUiState::Ready
+        ) {
+            return;
+        }
+        let Some(info) = self.update_info.clone() else {
+            self.start_update_check(false);
+            return;
+        };
+        self.update_state = UpdateUiState::Downloading;
+        self.update_err.clear();
+        self.update_downloaded = None;
+        self.log(&format!("update_download_start zip={}", info.zip_name));
+        self.push_update_state();
+        let proxy = self.proxy.clone();
+        let root = self.root.clone();
+        std::thread::spawn(move || {
+            let res = update::download_and_stage(&root, &info);
+            let _ = proxy.send_event(UserEvent::UpdateDownloaded(res));
+        });
+    }
+
+    fn on_update_downloaded(&mut self, res: Result<update::DownloadedUpdate, String>) {
+        match res {
+            Ok(d) => {
+                self.log("update_downloaded_ok");
+                self.update_state = UpdateUiState::Ready;
+                self.update_downloaded = Some(d);
+                self.update_err.clear();
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "update_download_failed {}",
+                    e.replace(['\r', '\n'], " ")
+                ));
+                self.update_state = UpdateUiState::Error;
+                self.update_err = e;
+            }
+        }
+        self.push_update_state();
+    }
+
+    /// 设置页安装按钮的统一入口；返回 true 表示将退出主进程交给替换脚本。
+    fn on_update_action(&mut self) -> bool {
+        match self.update_state {
+            UpdateUiState::Ready => self.apply_update(),
+            UpdateUiState::Available => {
+                self.start_update_download();
+                false
+            }
+            UpdateUiState::Error => {
+                if self.update_downloaded.is_some() {
+                    self.apply_update()
+                } else if self.update_info.is_some() {
+                    self.start_update_download();
+                    false
+                } else {
+                    self.start_update_check(false);
+                    false
+                }
+            }
+            UpdateUiState::Idle | UpdateUiState::UpToDate => {
+                self.start_update_check(false);
+                false
+            }
+            UpdateUiState::Checking | UpdateUiState::Downloading => false,
+        }
+    }
+
+    fn apply_update(&mut self) -> bool {
+        let Some(d) = self.update_downloaded.clone() else {
+            self.start_update_check(false);
+            return false;
+        };
+        match update::spawn_apply(&self.root, &d) {
+            Ok(()) => {
+                self.log("update_apply_scheduled");
+                self.shutdown();
+                true
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "update_apply_failed {}",
+                    e.replace(['\r', '\n'], " ")
+                ));
+                self.update_state = UpdateUiState::Error;
+                self.update_err = e;
+                self.push_update_state();
+                false
+            }
+        }
+    }
+
     fn open_settings(&mut self) {
         if self.settings_open {
             return;
@@ -802,6 +1164,7 @@ impl App {
         self.log("open_settings");
         self.sync_visibility();
         self.apply_skin_visible(&self.skin);
+        self.push_update_state();
     }
 
     fn close_settings(&mut self) {
@@ -1388,7 +1751,8 @@ fn main() -> wry::Result<()> {
     );
     let win_id = window.id();
     let skin = load_skin(&root);
-    let zoom_pct = load_zoom(&root);
+    let (zoom_min, zoom_max) = load_zoom_range(&root);
+    let zoom_pct = load_zoom(&root, zoom_min, zoom_max);
 
     // ---- 首页（入口标签的内容）
     let home_wv = {
@@ -1439,7 +1803,7 @@ fn main() -> wry::Result<()> {
     let settings_wv = {
         let p = proxy.clone();
         let wv = WebViewBuilder::new()
-            .with_html(settings_html(&root, &skin, zoom_pct))
+            .with_html(settings_html(&root, &skin, zoom_pct, zoom_min, zoom_max))
             .with_bounds(content_bounds(window.as_ref()))
             .with_background_color(BG_COLOR)
             .with_devtools(cfg!(debug_assertions))
@@ -1469,6 +1833,8 @@ fn main() -> wry::Result<()> {
         settings_open: false,
         skin,
         zoom_pct,
+        zoom_min,
+        zoom_max,
         tabs: vec![Tab {
             id: HOME_TAB,
             title: "首页".to_string(),
@@ -1485,6 +1851,10 @@ fn main() -> wry::Result<()> {
         last_content_wh: (1280.0, 820.0 - TABBAR_H),
         last_maximized: false,
         proxy: proxy.clone(),
+        update_state: UpdateUiState::Idle,
+        update_err: String::new(),
+        update_info: None,
+        update_downloaded: None,
     };
     app.relayout();
     app.render_tabs();
@@ -1492,6 +1862,7 @@ fn main() -> wry::Result<()> {
     if let Some(e) = start_entry {
         app.open_entry(e);
     }
+    app.start_update_check(true);
 
     event_loop.run(move |event, _, control_flow| {
         // 有启动中/运行中的实例才需要定时醒来（检查子进程有没有自己退出）
@@ -1536,6 +1907,13 @@ fn main() -> wry::Result<()> {
                             app.close_settings();
                         } else if let Some(t) = msg.strip_prefix("settings:theme:") {
                             app.set_skin(t);
+                        } else if let Some(t) = msg.strip_prefix("settings:zoom-range:") {
+                            let mut it = t.split(':');
+                            if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                                if let (Ok(lo), Ok(hi)) = (a.parse::<i64>(), b.parse::<i64>()) {
+                                    app.set_zoom_range(lo, hi);
+                                }
+                            }
                         } else if let Some(t) = msg.strip_prefix("settings:zoom:") {
                             if let Ok(v) = t.parse::<i64>() {
                                 app.set_zoom_pct(v);
@@ -1544,6 +1922,12 @@ fn main() -> wry::Result<()> {
                             #[cfg(windows)]
                             {
                                 let _ = Command::new("explorer").arg(&app.root).spawn();
+                            }
+                        } else if msg == "settings:check-update" {
+                            app.start_update_check(false);
+                        } else if msg == "settings:install-update" {
+                            if app.on_update_action() {
+                                *control_flow = ControlFlow::Exit;
                             }
                         } else if msg == "settings:exit" {
                             app.shutdown();
@@ -1636,9 +2020,52 @@ fn main() -> wry::Result<()> {
                 UserEvent::Seats { key, busy, seats } => {
                     app.on_seats(key, busy, seats);
                 }
+
+                UserEvent::UpdateChecked(res) => {
+                    app.on_update_checked(res);
+                }
+
+                UserEvent::UpdateDownloaded(res) => {
+                    app.on_update_downloaded(res);
+                }
             },
 
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_range_validation_and_clamp() {
+        assert_eq!(valid_zoom_range(50, 200), Some((50, 200)));
+        assert_eq!(valid_zoom_range(30, 180), Some((30, 180)));
+        assert_eq!(valid_zoom_range(20, 200), None);
+        assert_eq!(valid_zoom_range(50, 410), None);
+        assert_eq!(valid_zoom_range(200, 200), None);
+        assert_eq!(norm_zoom_pct(148, 80, 180), 150);
+        assert_eq!(norm_zoom_pct(200, 80, 180), 180);
+        assert_eq!(norm_zoom_pct(10, 80, 180), 80);
+    }
+
+    #[test]
+    fn zoom_range_file_roundtrip_and_template() {
+        let dir = std::env::temp_dir().join(format!("pvp_zoom_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(load_zoom_range(&dir), (50, 200));
+        save_zoom_range(&dir, 80, 180);
+        assert_eq!(load_zoom_range(&dir), (80, 180));
+        assert_eq!(load_zoom(&dir, 80, 180), 150);
+        save_zoom(&dir, 999);
+        assert_eq!(load_zoom(&dir, 80, 180), 180);
+        let html = settings_html(&dir, "green", 150, 80, 180);
+        assert!(!html.contains("{{"));
+        assert!(html.contains("data-zoom-min=\"80\""));
+        assert!(html.contains("data-zoom-max=\"180\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

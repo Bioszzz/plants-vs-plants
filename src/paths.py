@@ -27,14 +27,9 @@ import tempfile
 import threading
 
 _CODE_DIR = os.path.dirname(os.path.abspath(__file__))
-# 公开仓库为了首页干净，把运行时代码放在 <项目根>/src/ 下；
-# 发行 zip 和私有仓库仍是平铺根目录。两者都用 BASE_DIR 指项目根
-# （web/、VERSION、图鉴文案.json、.userdata/.cache 都相对它定位）。
-_PARENT = os.path.dirname(_CODE_DIR)
-if os.path.basename(_CODE_DIR) == "src" and os.path.isdir(os.path.join(_PARENT, "web")):
-    BASE_DIR = _PARENT
-else:
-    BASE_DIR = _CODE_DIR
+# 1.0 统一布局：运行时代码固定在 <项目根>/src/，项目根是上一级。
+# web/、docs/、data/、VERSION、.userdata/.cache 都相对 BASE_DIR 定位。
+BASE_DIR = os.path.dirname(_CODE_DIR)
 
 # 【v0.80】数据根可以改 —— 安卓壳允许「连接一个真实文件夹」。
 #

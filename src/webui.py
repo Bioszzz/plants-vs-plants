@@ -134,10 +134,8 @@ def read_version():
 
 
 def _ver_key(v):
-    """把 "v0.19" / "0.19" / "1.2.3" 变成可比较的元组，别拿字符串比大小
-    （字符串比大小 "v0.9" > "v0.10"，正是这个项目会踩的坑）"""
-    nums = re.findall(r"\d+", v or "")
-    return tuple(int(x) for x in nums) if nums else (0,)
+    """把版本号变成可比较的语义化键（预发布 < 同号正式版），直接复用 updater。"""
+    return updater.ver_key(v)
 
 
 def check_latest_release(timeout=6):
@@ -1155,6 +1153,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file("app.js")
         if path == "/options.js":
             return self._file("options.js")
+        if path == "/picker.js":
+            return self._file("picker.js")
         if path == "/exit.js":
             # 【v0.78】服务自退出按钮的共用逻辑（四个页面同一份文件）
             return self._file("exit.js")

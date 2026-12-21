@@ -13,36 +13,35 @@
 
 ## 一、启动方式
 
-> 公开仓库为了首页清爽，把运行时代码放在 `src/` 下：克隆公开仓库后请把下面命令里的
-> `webui.py` / `netserver.py` 等写成 `src/webui.py` / `src/netserver.py`；
-> 下载发行 zip 解压后的目录没有 `src/` 这一层，按下面原命令即可。
+> 1.0 起本地仓库、发行 zip 与公开库使用同一套布局：运行时代码在 `src/`，
+> 玩家文档在 `docs/`，图鉴数据在 `data/`，前端资源在 `web/`。
 
 在解压目录下运行（Windows / Linux / Termux 通用）：
 
 ```bash
-python webui.py                     # 客户端（浏览器页面），可本机开局或连房主
-python netserver.py                 # 房主控制台（只观战、等人连）
-python playtest.py                  # 多开试玩台（同机多人 / 同屏双人对打）
-python codex_server.py              # 植物图鉴
-python updater.py                   # 检查并自动安装最新版
+python src/webui.py                     # 客户端（浏览器页面），可本机开局或连房主
+python src/netserver.py                 # 房主控制台（只观战、等人连）
+python src/playtest.py                  # 多开试玩台（同机多人 / 同屏双人对打）
+python src/codex_server.py              # 植物图鉴
+python src/updater.py                   # 检查并自动安装最新版
 ```
 
 | 入口 | 干什么 |
 |---|---|
-| `webui.py` | **客户端**（浏览器页面）。填房主的地址就能加入对局；连接前可以勾「玩家选项」（自动录像 / 服务器友好）。 |
-| `netserver.py` | **只观战的房主**。开一局等你连，自己在控制台页面看战报和场面，不下场。把本机 IP 告诉玩家即可。 |
-| `playtest.py` | **一台机器开多个真人座位**。在配置页上设人数 / 电脑数 / 电脑强度（初级或随机） / 开局种子 / 规则集 / 每个座位的名字，点「一键开局」会弹出 N 个浏览器标签，每个标签是一个独立玩家 —— **想同屏双人对打就用它**（人数填 2、电脑填 0）。 |
-| `codex_server.py` | **植物图鉴**。独立页面，不用开局、不用连服务器，植物的数值 / 机制 / 风味文案 / 档案都能翻，按编号或名称搜。 |
-| `updater.py` | **检查并自动安装最新版**。查到新版会问一句，回车就开始下载、校验、备份、覆盖。 |
+| `src/webui.py` | **客户端**（浏览器页面）。填房主的地址就能加入对局；连接前可以勾「玩家选项」（自动录像 / 服务器友好）。 |
+| `src/netserver.py` | **只观战的房主**。开一局等你连，自己在控制台页面看战报和场面，不下场。把本机 IP 告诉玩家即可。 |
+| `src/playtest.py` | **一台机器开多个真人座位**。在配置页上设人数 / 电脑数 / 电脑强度（初级或随机） / 开局种子 / 规则集 / 每个座位的名字，点「一键开局」会弹出 N 个浏览器标签，每个标签是一个独立玩家 —— **想同屏双人对打就用它**（人数填 2、电脑填 0）。 |
+| `src/codex_server.py` | **植物图鉴**。独立页面，不用开局、不用连服务器，植物的数值 / 机制 / 风味文案 / 档案都能翻，按编号或名称搜。 |
+| `src/updater.py` | **检查并自动安装最新版**。查到新版会问一句，回车就开始下载、校验、备份、覆盖。 |
 
 端口：客户端 8000 起、房主控制台 8090 起、试玩台配置页 8300 起、图鉴 8400 起，被占用会自动往后找。
 
-> ⚠️ 试玩台只监听 `127.0.0.1`，所以手机上必须**跑在手机自己身上**；跨设备联机走 `netserver.py`。
+> ⚠️ 试玩台只监听 `127.0.0.1`，所以手机上必须**跑在手机自己身上**；跨设备联机走 `src/netserver.py`。
 
 <details><summary>手机上（Android + Termux）—— 作者自己用过</summary>
 
 - 装好 Termux，把整个文件夹放进去（或 `git clone` 下来），再 `cd` 进那个目录。
-- 直接跑 `python playtest.py` / `python codex_server.py` / `python updater.py`。
+- 直接跑 `python src/playtest.py` / `python src/codex_server.py` / `python src/updater.py`。
 - ⚠️ **切到后台会被系统限流**：安卓会把长时间待在后台的进程降速，网页经常就起不来
   （表现是浏览器一直转圈、或者连接被拒）。作者的解法是**分屏** —— 让 Termux
   留在前台，另一半屏幕开浏览器。
@@ -56,16 +55,16 @@ python updater.py                   # 检查并自动安装最新版
 ## 二、手动运行
 
 ```bash
-python main.py                      # 控制台热座（最简）
-python webui.py                     # 浏览器客户端
-python netserver.py 2 1 8080 7      # 开服：2 人、1 个电脑、端口 8080、开局种子 7
-python netclient.py                 # 终端客户端
-python playtest.py                  # 多开试玩台（配置页 + N 个座位）
-python codex_server.py              # 植物图鉴（独立页面，跟对局无关）
-python updater.py                   # 检查并更新到最新版（--check 只查不装）
+python src/main.py                      # 控制台热座（最简）
+python src/webui.py                     # 浏览器客户端
+python src/netserver.py 2 1 8080 7      # 开服：2 人、1 个电脑、端口 8080、开局种子 7
+python src/netclient.py                 # 终端客户端
+python src/playtest.py                  # 多开试玩台（配置页 + N 个座位）
+python src/codex_server.py              # 植物图鉴（独立页面，跟对局无关）
+python src/updater.py                   # 检查并更新到最新版（--check 只查不装）
 ```
 
-`netserver.py` 参数：`[人数] [电脑数] [端口] [开局种子]`
+`src/netserver.py` 参数：`[人数] [电脑数] [端口] [开局种子]`
 
 - `--bot-level random`：电脑改用旧随机出牌；默认 `novice`（初级）
 - 不带 `--keep`：打完一局服务端就退出
@@ -79,18 +78,18 @@ python updater.py                   # 检查并更新到最新版（--check 只�
 作者联机用 **RadminVPN**：先让所有人进同一个虚拟局域网，再开局。
 
 1. 所有人都装好 RadminVPN，加入同一个网络。**跨网时这一步不做，后面一定连不上。**
-2. 房主运行 `python netserver.py 2 0`（桌面版在首页点「房主控制台」），在页面里点「开局」。
+2. 房主运行 `python src/netserver.py 2 0`（桌面版在首页点「房主控制台」），在页面里点「开局」。
 3. 房主把**两样东西**发给玩家：
    - **Radmin 客户端上显示的那个地址**
    - 页面上的「游戏端口」（默认 `8091`）
-4. 玩家运行 `python webui.py`（桌面版首页点「网页版」），在「服务器 IP」里填 `地址:端口`，点连接。
+4. 玩家运行 `python src/webui.py`（桌面版首页点「网页版」），在「服务器 IP」里填 `地址:端口`，点连接。
 5. 人齐了自动开局。
 
 **端口是这里最常见的错**：只填地址不填端口时，程序会按 `8080` 去连；而「房主控制台」
 默认的游戏端口是 **8091**（跟着控制台端口 8090 往后一位，被占用会再往后找）。
 所以第 3 步那个数是必须的，不是可选的。
 
-同机测试更省事：运行 `python playtest.py`（桌面版首页点「试玩台」），不用装 Radmin。
+同机测试更省事：运行 `python src/playtest.py`（桌面版首页点「试玩台」），不用装 Radmin。
 
 <details><summary>房主有公网地址的情况（可以不走 Radmin）</summary>
 
@@ -132,39 +131,42 @@ python updater.py                   # 检查并更新到最新版（--check 只�
 
 | 文件 | 作用 |
 |---|---|
-| `main.py` | 控制台热座入口 |
-| `engine.py` | 规则引擎（回合流程、结算顺序、胜负） |
-| `plants_data.py` | 所有植物的数值与规则字段 |
-| `webui.py` / `netserver.py` | 客户端 / 联机服务端 |
+| `src/main.py` | 控制台热座入口 |
+| `src/engine.py` | 规则引擎（回合流程、结算顺序、胜负） |
+| `src/plants_data.py` | 所有植物的数值与规则字段 |
+| `src/webui.py` / `src/netserver.py` | 客户端 / 联机服务端 |
 | `netproto.py` | 消息协议 |
-| `netclient.py` | 终端客户端 |
-| `playtest.py` | 多开试玩台 |
-| `replay.py` | 重放对局录像（见第五节）；`.userdata/对局录像/` 是它读的文件夹 |
-| `codex_server.py` | 植物图鉴的**独立服务**（独立进程、独立端口 8400，跟对局无关） |
-| `codex_text.py` | 图鉴的"说法"：每株的风味与档案。**数值不在这里**，一律现读 `plants_data` |
-| `updater.py` | 自动更新器（网页里的「立即更新」和命令行 `python updater.py` 都走它） |
-| `bots.py` / `console_ui.py` | 电脑玩家 / 控制台界面 |
+| `src/netclient.py` | 终端客户端 |
+| `src/playtest.py` | 多开试玩台 |
+| `src/replay.py` | 重放对局录像（见第五节）；`.userdata/对局录像/` 是它读的文件夹 |
+| `src/codex_server.py` | 植物图鉴的**独立服务**（独立进程、独立端口 8400，跟对局无关） |
+| `src/codex_text.py` | 图鉴的"说法"：每株的风味与档案。**数值不在这里**，一律现读 `plants_data` |
+| `src/updater.py` | 自动更新器（网页里的「立即更新」和命令行 `python src/updater.py` 都走它） |
+| `src/bots.py` / `src/console_ui.py` | 电脑玩家 / 控制台界面 |
 | `web/` | 客户端前端（HTML / CSS / JS）；`web/guide/` 是《使用说明》的配图。其中 `codex.html` / `codex.css` / `codex.js` 只属于图鉴 |
+| `data/图鉴文案.json` | 图鉴的风味与档案发行源（玩家的改动另存 `.userdata/图鉴文案.json`） |
+| `docs/` | 玩家规则、使用说明等文档 |
+| `scripts/` | Windows / Linux 快捷启动脚本（作者本地与 Termux 用，不进发行 zip） |
 | `VERSION` | 版本号，界面显示和「检查更新」用它，删掉会显示"未知" |
 | `.userdata/` | 你的名字与录像，自动生成，能直接打开看 |
 | `.cache/` | 选项缓存与更新备份，随时可以删（删了会重建） |
 
 ### 想往下翻的文档
 
-这些文档**都在包里**（解压后就在同一个文件夹里），更新时也会跟着一起更新：
+这些文档**都在包里**（解压后在 `docs/` 文件夹里），更新时也会跟着一起更新：
 
 | 文档 | 讲什么 |
 |---|---|
-| `使用说明.md` | **配图版快速上手**：安卓端四个入口、客户端连接、房主控制台/云房、试玩台、图鉴、后台保活 |
-| `规则（现有）.md` | **规则正文**：数值、流程、每株的机制、结算先后（一条一节，不带版本号） |
-| `名词表.md` | `[空]`、`[废除]`、`[超防]` 这些方括号是什么意思（一句话 + 指到章节） |
-| `结算顺序（现有）.md` | 一回合里谁先谁后的速查表（**效果**谁先落地） |
-| `声明顺序（现有）.md` | 博弈阶段谁先被问到的速查表（**题**谁先问） |
-| `可选规则集.md` | 房间规则那几个开关各是什么 |
-| `植物图鉴（现有）.md` | 38 株的数值表（由代码生成，跟游戏永远一致） |
-| `AI转写全文.md` | 手写原稿的逐页转写。**需要志愿者帮忙校对** —— 里面有十几个 `[?]` 是认不出来的字 |
+| `docs/使用说明.md` | **配图版快速上手**：安卓端四个入口、客户端连接、房主控制台/云房、试玩台、图鉴、后台保活 |
+| `docs/规则（现有）.md` | **规则正文**：数值、流程、每株的机制、结算先后（一条一节，不带版本号） |
+| `docs/名词表.md` | `[空]`、`[废除]`、`[超防]` 这些方括号是什么意思（一句话 + 指到章节） |
+| `docs/结算顺序（现有）.md` | 一回合里谁先谁后的速查表（**效果**谁先落地） |
+| `docs/声明顺序（现有）.md` | 博弈阶段谁先被问到的速查表（**题**谁先问） |
+| `docs/可选规则集.md` | 房间规则那几个开关各是什么 |
+| `docs/植物图鉴（现有）.md` | 43 株的数值表（由代码生成，跟游戏永远一致） |
+| `docs/AI转写全文.md` | 手写原稿的逐页转写。**需要志愿者帮忙校对** —— 里面有十几个 `[?]` 是认不出来的字 |
 
-> 🙋 **想帮个忙的话**：`AI转写全文.md` 是手写稿转成的文字，错字不少（同一页不同人抄还会有分歧）。
+> 🙋 **想帮个忙的话**：`docs/AI转写全文.md` 是手写稿转成的文字，错字不少（同一页不同人抄还会有分歧）。
 > 你只要指出"第几页第几行的某个字不对"就行，**不需要懂规则**。
 > 这份是全项目唯一"越多人看越准"的东西。
 
@@ -175,14 +177,14 @@ python updater.py                   # 检查并更新到最新版（--check 只�
 忘了怎么用，一律 `-h`：
 
 ```bash
-python main.py -h          热座开局问什么
-python webui.py -h         客户端有哪些参数
-python netserver.py -h     开服有哪几种方式
-python playtest.py -h      试玩台的参数
-python replay.py -h        录像怎么重放
-python netclient.py -h     终端客户端怎么连（端口默认 8080，别跟 8091 搞混）
-python updater.py -h       检查更新有哪些开关
-python codex_server.py -h  图鉴的端口
+python src/main.py -h          热座开局问什么
+python src/webui.py -h         客户端有哪些参数
+python src/netserver.py -h     开服有哪几种方式
+python src/playtest.py -h      试玩台的参数
+python src/replay.py -h        录像怎么重放
+python src/netclient.py -h     终端客户端怎么连（端口默认 8080，别跟 8091 搞混）
+python src/updater.py -h       检查更新有哪些开关
+python src/codex_server.py -h  图鉴的端口
 ```
 
 ---
@@ -214,12 +216,12 @@ python codex_server.py -h  图鉴的端口
 但足够把整局**一模一样地重跑一遍**：
 
 ```bash
-python replay.py              # 重放最新一局（不用记文件名）
-python replay.py --list       # 看看有哪些录像（按房间分组）
-python replay.py 示例          # 名字/房间目录里带"示例"的那份
-python replay.py 第02局        # 或者匹配相对路径里的片段
-python replay.py 示例 --out 战报.txt        # 不刷屏，写进文件
-python replay.py 示例 --verify 原战报.txt   # 和原战报逐字比对（改过引擎后校验用）
+python src/replay.py              # 重放最新一局（不用记文件名）
+python src/replay.py --list       # 看看有哪些录像（按房间分组）
+python src/replay.py 示例          # 名字/房间目录里带"示例"的那份
+python src/replay.py 第02局        # 或者匹配相对路径里的片段
+python src/replay.py 示例 --out 战报.txt        # 不刷屏，写进文件
+python src/replay.py 示例 --verify 原战报.txt   # 和原战报逐字比对（改过引擎后校验用）
 ```
 
 > 新房主 / 客户端录像是控制台或网页客户端收到的 `room_id` 决定目录；旧服务器没带 `room_id` 时客户端仍按旧版平铺保存，不强行迁移旧文件。
@@ -259,14 +261,14 @@ python replay.py 示例 --verify 原战报.txt   # 和原战报逐字比对（�
 
 两种方式，做的是同一件事：
 
-1. **桌面/网页独立版**：在「网页版」标签页点「检查更新 / 立即更新」，或命令行运行 `python updater.py`；终端里会问一句「要更新到 vX.Y 吗？」，回车就开始。
+1. **桌面/网页独立版**：在「网页版」标签页点「检查更新 / 立即更新」，或命令行运行 `python src/updater.py`；终端里会问一句「要更新到 vX.Y 吗？」，回车就开始。
 2. **安卓 POC 壳**：在 设置 →「帮助与更新」里点「更新游戏内容」；启动时也会自动发现壳和游戏本体的新版本（可在高级设置里关闭）。
 
 更新器会：查 Gitee 上的公开发行版 → 下载 zip → **校验**（路径不许越界、关键文件
 必须齐全、解压后真跑一次 `import`）→ 把要覆盖的旧文件备份到 `.cache/_backup/v旧_时间戳/`
 → 逐个覆盖。
 
-- 只覆盖包里那 **40** 个文件，**`.userdata/`、`.cache/` 和你的其它东西一概不碰**。
+- 只覆盖发行包里清单列出的文件，**`.userdata/`、`.cache/` 和你的其它东西一概不碰**。
 - 如果文件夹名里带着旧版本号（如 `plant-vs-plant-v0.72`），更新完会**在窗口关掉后**
   自动改成新版本号；你自己起的名字（如「植物斗争」）不会被改。
 - **更新完必须关掉程序重新打开** —— 现在跑的仍然是旧代码。

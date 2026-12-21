@@ -37,7 +37,8 @@
       <span id="me-chip" class="chip me">未连接</span>
       <!-- 【v0.78】退出本客户端：只停这一个客户端实例，房间里别人不受影响。
            文案写在 data-msg 里，逻辑在 exit.js（四页共用一份）。 -->
-      <a class="chip" href="https://gitee.com/Bioszzz/plants-vs-plants/blob/master/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md" target="_blank" rel="noopener">使用说明</a>
+      <button id="btn-settings" class="chip" title="玩家设置（自配卡组 / 选牌排序）">⚙ 设置</button>
+      <a class="chip" href="https://gitee.com/Bioszzz/plants-vs-plants/blob/master/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md" target="_blank" rel="noopener">使用说明</a>
       <button id="btn-exit" class="chip danger" data-msg="退出客户端？&#10;&#10;只关你这一端，房间里其他玩家不受影响；这一局你回不来了。">■ 退出</button>
     </div>
   </header>
@@ -139,7 +140,10 @@
     <!-- 【v0.76】玩家选项 —— 都是"我这一端"的偏好，不是房间规则（房间规则由房主定）。
          原来这里是「本机开一局」的人数 / 电脑 / 种子 / 可选规则；
          那个功能被「多开试玩台」整个覆盖了，已经删掉。 -->
-    <div class="panel-title" id="prefs-title" style="margin:10px 0 6px">玩家选项</div>
+    <div class="prefs-head">
+      <div class="panel-title" id="prefs-title">玩家选项</div>
+      <button class="pk-manage" id="btn-settings-connect" type="button">⚙ 选牌设置 / 卡组</button>
+    </div>
     <div class="prefs" id="prefs-box">
       <label>
         <input type="checkbox" id="p-record">
@@ -150,7 +154,7 @@
     </div>
 
     <p class="tip">
-      局域网联机：房主运行 <code>python netserver.py</code>（自带房主控制台网页），<br>
+      局域网联机：房主运行 <code>python src/netserver.py</code>（自带房主控制台网页），<br>
       其他人在上面填房主的地址（`地址:端口`，例如 `房主地址:8080`）再点「连接服务器」。<br>
       跨网（校园网 / 不同城市的宽带）要先组虚拟局域网 —— 见 README 的联机一节。
     </p>
@@ -162,7 +166,54 @@
   </div>
 </div>
 
+<!-- 玩家设置：自配卡组 / 排序 / 使用统计（选牌页只留紧凑切换，不抢空间） -->
+<div id="settings" class="overlay settings-overlay hidden">
+  <div class="connect-card settings-card">
+    <div class="set-head">
+      <h1>选牌设置</h1>
+      <button class="chip" id="set-close" type="button">关闭</button>
+    </div>
+
+    <div class="set-block">
+      <div class="panel-title">我的卡组</div>
+      <div class="prefs">
+        <label>
+          <input type="checkbox" id="set-deck-on">
+          <span><b>选牌时只看我的卡组</b> —— 卡组为空或本局都不可用时临时显示全部</span>
+        </label>
+      </div>
+      <div class="deck-tools">
+        <button class="btn" id="deck-add-all" type="button">全部加入</button>
+        <button class="btn" id="deck-clear" type="button">清空卡组</button>
+        <button class="btn" id="deck-undo" type="button" disabled title="没有可撤销的操作">↶ 撤销</button>
+        <span class="pk-count" id="deck-count"></span>
+      </div>
+      <div id="deck-list" class="deck-list"></div>
+
+      <div class="panel-title" style="margin-top:12px">添加植物</div>
+      <div class="pk-search">
+        <input id="deck-q" type="text" placeholder="搜编号或名称..." autocomplete="off">
+        <span class="pk-count" id="deck-pool-count"></span>
+      </div>
+      <div id="deck-pool" class="deck-pool"></div>
+    </div>
+
+    <div class="set-block">
+      <div class="panel-title">全部牌池的排序</div>
+      <div class="set-row">
+        <select id="set-sort" class="set-select">
+          <option value="default">默认（编号顺序）</option>
+          <option value="freq">常用（次数多在前；同频低耗种优先）</option>
+        </select>
+        <button class="btn" id="usage-clear" type="button">清空使用统计</button>
+      </div>
+      <p class="set-hint">「我的卡组」严格按上面的列表顺序显示，拖动每行左侧手柄可调整顺序；新加入的植物不会自动塞进卡组。使用次数保存在本机 options 配置里。</p>
+    </div>
+  </div>
+</div>
+
 <script src="options.js"></script>
+<script src="picker.js"></script>
 <script src="app.js"></script>
 <script src="exit.js"></script>
 </body>

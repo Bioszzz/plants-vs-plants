@@ -32,6 +32,8 @@ h2:first-child{margin-top:4px}
 .btn.block small{display:block;color:var(--muted);font-size:11px;margin-top:3px}
 .btn.primary{background:var(--accent-bg);border-color:var(--accent);
   color:var(--accent-contrast);font-weight:600}
+.btn:disabled{opacity:.55;cursor:default}
+.hint.notes{white-space:pre-wrap}
 .themes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .theme{border:1.5px solid var(--border);border-radius:11px;padding:10px;
   background:var(--bg);color:var(--text);text-align:left;font-family:inherit;cursor:pointer}
@@ -39,10 +41,53 @@ h2:first-child{margin-top:4px}
   color:var(--accent-contrast)}
 .theme b{display:block;font-size:13px}
 .theme small{display:block;font-size:11px;margin-top:3px;opacity:.78}
-.zoomrow{display:flex;align-items:center;gap:8px;margin-top:9px}
 .zoomval{min-width:48px;text-align:right;font-size:13px;font-weight:600;color:var(--accent)}
+.zoom-preview{position:relative;height:232px;margin:10px 0 8px;border:1px solid var(--border);
+  border-radius:12px;overflow:hidden;background:var(--bg)}
+.zoom-preview-viewport{position:absolute;left:50%;top:50%;width:420px;height:220px;
+  transform:translate(-50%,-50%);overflow:hidden;border:1px solid var(--border-strong);
+  border-radius:10px;background:var(--canvas,var(--bg));box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.zoom-preview-center{position:absolute;inset:0;display:flex;justify-content:center;align-items:flex-start;
+  overflow:hidden}
+.zoom-preview-inner{width:249px;transform-origin:top center;display:flex;flex-direction:column;
+  align-items:center;gap:5px;padding-top:8px;pointer-events:none;user-select:none}
+.pv-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:6px;width:100%;padding:0 1px}
+.pv-hero b{display:block;font-size:12px;font-weight:600;letter-spacing:1.5px;color:var(--text-strong);line-height:1.1}
+.pv-hero span{display:block;margin-top:2px;font-size:5.5px;color:var(--muted);white-space:nowrap}
+.pv-hero em{font-style:normal;font-size:5px;color:var(--muted);white-space:nowrap}
+.pv-card{display:flex;align-items:center;gap:6px;width:100%;padding:6px 7px;background:var(--card);
+  border:1px solid var(--border);border-radius:8px}
+.pv-card i{width:18px;height:18px;flex:none;border-radius:5px;background:var(--accent-bg);
+  color:var(--accent-contrast);font-style:normal;font-size:8px;font-weight:700;
+  display:flex;align-items:center;justify-content:center}
+.pv-card div{flex:1;min-width:0}
+.pv-card b{display:block;font-size:8px;font-weight:650;color:var(--text-strong);line-height:1.25}
+.pv-card span{display:block;margin-top:1px;font-size:5px;line-height:1.35;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-card u{flex:none;padding:3px 5px;border-radius:4px;background:var(--accent-bg);
+  color:var(--accent-contrast);font-size:5.5px;font-weight:600;text-decoration:none;white-space:nowrap}
+.zoom-preview-tag{position:absolute;right:8px;bottom:6px;padding:1px 6px;border-radius:999px;
+  background:var(--panel);border:1px solid var(--border);font-size:10px;color:var(--muted)}
+.zoomrow{display:flex;align-items:center;gap:8px;margin-top:8px}
+.zlabel{font-size:12px;color:var(--text);white-space:nowrap}
 .zrange{flex:1;min-width:0;accent-color:var(--accent);cursor:pointer}
-.zbtn{width:34px;padding:6px 0;text-align:center;font-size:15px;line-height:1}
+.znum{width:58px;padding:4px 5px;border:1px solid var(--border);border-radius:7px;
+  background:var(--bg);color:var(--text);font-family:inherit;font-size:12px;
+  text-align:center;font-variant-numeric:tabular-nums}
+.znum:focus{outline:none;border-color:var(--accent)}
+.zunit{font-size:11px;color:var(--muted)}
+.zrangebtn{padding:4px 6px;border:1px solid var(--border);border-radius:6px;
+  background:transparent;color:var(--muted);font-family:inherit;font-size:11px;
+  cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums}
+.zrangebtn:hover{border-color:var(--accent);color:var(--accent)}
+.zoom-range-box{margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:9px;
+  background:color-mix(in srgb,var(--text) 4%,transparent)}
+.zoom-range-editor{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.zoom-range-err{margin-top:6px;font-size:11px;color:var(--danger)}
+.zoom-range-err:empty{display:none}
+.zoomfoot{display:flex;align-items:center;gap:8px;margin-top:8px}
+.zoomfoot .hint{flex:1;margin-top:0}
+.zsmall{padding:4px 8px;font-size:11px}
 .swatch{display:flex;gap:4px;margin-bottom:7px}
 .swatch i{width:14px;height:14px;border-radius:4px;display:block}
 .foot{display:flex;gap:8px;padding:10px 16px;border-top:1px solid var(--border);
@@ -83,21 +128,6 @@ h2:first-child{margin-top:4px}
         <b>Obsidian 紫灰</b><small>强调色 #a882ff</small></button>
     </div><div class="hint">点选即时预览整个桌面壳（包括游戏页面）；关闭设置后保持。</div></div>
 
-    <div class="card">
-      <div class="row">
-        <div class="nm">首页默认缩放
-          <div class="hint">只缩放首页（业务页、标签栏和本设置页固定 100%）。范围 50%–200%，点「恢复默认」回到 {{ZOOM_DEFAULT}}%。</div>
-        </div>
-        <span class="zoomval" id="zoom-val">{{ZOOM}}%</span>
-      </div>
-      <div class="zoomrow">
-        <button class="btn zbtn" type="button" data-zoom="-5" title="缩小 5%">−</button>
-        <input class="zrange" id="zoom-range" type="range" min="50" max="200" step="5" value="{{ZOOM}}" aria-label="首页默认缩放">
-        <button class="btn zbtn" type="button" data-zoom="5" title="放大 5%">＋</button>
-        <button class="btn" type="button" id="zoom-reset" data-default="{{ZOOM_DEFAULT}}">恢复默认</button>
-      </div>
-    </div>
-
     <h2>数据</h2>
     <div class="card"><div class="nm">项目目录
       <div class="hint">{{ROOT_PATH}}</div></div>
@@ -105,18 +135,76 @@ h2:first-child{margin-top:4px}
     </div>
 
     <h2>关于与更新</h2>
-    <div class="card"><div class="row"><div class="nm">植物斗争 · 桌面壳
-      <div class="hint">桌面壳 {{SHELL_VER}} · 游戏 {{GAME_VER}}</div>
-      <div class="hint">桌面独立版在「网页版」标签页里点「检查更新 / 立即更新」更新游戏本体；安卓壳的自动更新发现与手动检查在各自壳里。</div>
-      </div></div></div>
+    <div class="card">
+      <div class="row"><div class="nm">植物斗争 · 桌面壳
+        <div class="hint">桌面壳 {{SHELL_VER}} · 游戏 {{GAME_VER}}</div>
+        <div class="hint" id="upd-status">正在检查桌面壳更新…</div>
+        <div class="hint notes" id="upd-notes" style="display:none"></div>
+        </div>
+        <button class="btn" type="button" id="upd-check" data-action="check-update">检查更新</button>
+      </div>
+      <button class="btn block primary" type="button" id="upd-install" data-action="install-update" style="display:none">下载更新</button>
+      <div class="hint">桌面壳更新会下载整包（游戏本体 + 桌面壳），重启后生效；游戏本体也可以在「客户端」标签页里单独更新。</div>
+    </div>
 
     <button class="entry" data-action="advanced">
       <span class="et"><b>高级设置</b>
-      <small>维护与退出（桌面壳）</small></span>
+      <small>首页缩放、诊断与退出（桌面壳）</small></span>
       <span class="arr">›</span></button>
    </div>
 
    <div id="adv-view" style="display:none">
+    <h2>首页显示</h2>
+    <div class="card" id="zoom-card"
+         data-zoom="{{ZOOM}}" data-zoom-default="{{ZOOM_DEFAULT}}"
+         data-zoom-min="{{ZOOM_MIN}}" data-zoom-max="{{ZOOM_MAX}}"
+         data-zoom-default-min="{{ZOOM_DEFAULT_MIN}}" data-zoom-default-max="{{ZOOM_DEFAULT_MAX}}"
+         data-bound-min="{{ZOOM_BOUND_MIN}}" data-bound-max="{{ZOOM_BOUND_MAX}}" data-step="5">
+      <div class="row">
+        <div class="nm">首页默认缩放
+          <div class="hint">只缩放首页（业务页、标签栏和本设置页固定 100%）。点右侧量程按钮可改滑杆范围，点「恢复默认」回到 {{ZOOM_DEFAULT}}%。</div>
+        </div>
+        <span class="zoomval" id="zoom-val">{{ZOOM}}%</span>
+      </div>
+      <div class="zoom-preview" aria-label="首页缩放实时预览">
+        <div class="zoom-preview-viewport" id="zoom-preview-viewport">
+          <div class="zoom-preview-center">
+            <div class="zoom-preview-inner" id="zoom-preview-inner">
+              <div class="pv-hero"><div><b>植物斗争</b><span>四大服务 · 关闭标签不会停服务</span></div><em>v0.86</em></div>
+              <div class="pv-card"><i>战</i><div><b>客户端</b><span>连接服务器或本机房主</span></div><u>新开</u></div>
+              <div class="pv-card"><i>房</i><div><b>房主控制台</b><span>配规则、开局并观战</span></div><u>新开</u></div>
+              <div class="pv-card"><i>试</i><div><b>多开试玩台</b><span>一台电脑开多个真人座位</span></div><u>新开</u></div>
+              <div class="pv-card"><i>鉴</i><div><b>植物图鉴</b><span>查数值、规则与风味文案</span></div><u>新开</u></div>
+            </div>
+          </div>
+        </div>
+        <span class="zoom-preview-tag" id="zoom-preview-tag">预览 {{ZOOM}}%</span>
+      </div>
+      <div class="zoomrow">
+        <span class="zlabel">缩放</span>
+        <input class="zrange" id="zoom-range" type="range" min="{{ZOOM_MIN}}" max="{{ZOOM_MAX}}" step="5" value="{{ZOOM}}" aria-label="首页默认缩放">
+        <input class="znum" id="zoom-num" type="number" min="{{ZOOM_MIN}}" max="{{ZOOM_MAX}}" step="5" value="{{ZOOM}}" aria-label="首页默认缩放数值">
+        <span class="zunit">%</span>
+        <button class="zrangebtn" type="button" id="zoom-range-btn" title="点击输入量程（最小,最大）">{{ZOOM_MIN}}~{{ZOOM_MAX}}</button>
+      </div>
+      <div class="zoom-range-box" id="zoom-range-box" style="display:none">
+        <div class="zoom-range-editor">
+          <span class="zlabel">首页缩放量程</span>
+          <input class="znum" id="zoom-range-min" type="number" min="{{ZOOM_BOUND_MIN}}" max="{{ZOOM_BOUND_MAX}}" step="5" value="{{ZOOM_MIN}}">
+          <span class="zunit">~</span>
+          <input class="znum" id="zoom-range-max" type="number" min="{{ZOOM_BOUND_MIN}}" max="{{ZOOM_BOUND_MAX}}" step="5" value="{{ZOOM_MAX}}">
+          <span class="zunit">%</span>
+          <button class="btn zsmall" type="button" id="zoom-range-ok">确定</button>
+          <button class="btn zsmall" type="button" id="zoom-range-def" title="恢复默认量程">默认</button>
+        </div>
+        <div class="zoom-range-err" id="zoom-range-err"></div>
+      </div>
+      <div class="zoomfoot">
+        <div class="hint" id="zoom-range-hint">滑杆量程 {{ZOOM_MIN}}%–{{ZOOM_MAX}}%（步进 5%）</div>
+        <button class="btn" type="button" id="zoom-reset" data-default="{{ZOOM_DEFAULT}}">恢复默认</button>
+      </div>
+    </div>
+
     <h2>诊断与退出</h2>
     <div class="card"><div class="nm">退出前请确认所有服务已停止
       <div class="hint">退出会停掉当前桌面壳开着的所有服务并关闭窗口。</div></div></div>

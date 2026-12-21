@@ -415,7 +415,7 @@ function tip(st) {
     : '';
   if (st.state === 'idle') {
     box.innerHTML = '改完参数记得先点「确定（保存设置）」；点「开局」后，让玩家连接 ' + addr +
-      '：控制台版 <code>netclient.py</code> · 客户端 <code>webui.py</code>。' + cport;
+      '：控制台版 <code>src/netclient.py</code> · 客户端 <code>src/webui.py</code>。' + cport;
     return;
   }
   const who = st.bots ? '（另有 ' + st.bots + ' 个电脑）' : '';

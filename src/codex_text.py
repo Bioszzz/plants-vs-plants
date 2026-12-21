@@ -58,12 +58,12 @@ import paths as _paths
 
 _HERE = _os.path.dirname(_os.path.abspath(__file__))
 # 发行源：跟着代码 / 包走。★ 它进打包清单、也进公开库 —— 是发行内容，不是草稿。
-SEED_PATH = _os.path.join(_paths.BASE_DIR, "图鉴文案.json")
-# ★★ APK 里的发行源叫这个 ASCII 名：**aapt2 打不进非 ASCII 文件名**
+SEED_PATH = _os.path.join(_paths.BASE_DIR, "data", "图鉴文案.json")
+# ★★ APK 里的发行源必须用 ASCII 文件名：**aapt2 打不进非 ASCII 文件名**
 #   （0.2.6 实测报 `图鉴文案.json: error: failed to open file.`）。
-#   所以 zip / 公开库里仍是 `图鉴文案.json`，只有 `assets/` 里那份改名，
-#   由 build.sh 拷的时候改。两个名字只差一个前缀，不引入第三种叫法。
-SEED_ALIAS = _os.path.join(_HERE, "codex_text_seed.json")
+#   所以 zip / 公开库是 `data/图鉴文案.json`，只有安卓 assets 里那份由 build.sh
+#   拷成 `data/codex_text.json`；名字只差一处，不再有别的叫法。
+SEED_ALIAS = _os.path.join(_paths.BASE_DIR, "data", "codex_text.json")
 # 玩家源：不在项目里，在数据目录的 .userdata（壳里就是「连接文件夹」那份）。
 #   ★ 路径唯一定义在 paths.py，这里不硬写。
 TEXT_PATH = _paths.CODEX_TEXT_FILE

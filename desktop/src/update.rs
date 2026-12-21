@@ -1,0 +1,980 @@
+//! 桌面壳自动更新：检查 Gitee Release 的 `desktop.json` → 下载整包 → 校验 → 重启替换。
+//!
+//! 设计边界：
+//!   · 只读取 Gitee 的 HTTPS 地址；下载的 zip 必须通过文件名、大小、SHA-256（若有）、
+//!     目录结构与 PE 头检查，避免把 HTML 错误页或结构不对的包当更新。
+//!   · 安装前确认 exe 就在项目根目录（发行版布局），开发时从 `desktop/target/release`
+//!     启动不会覆盖仓库目录。
+//!   · 真正替换交给一个隐藏的 PowerShell 小脚本：它等旧进程退出后再覆盖文件并重启，
+//!     不覆盖 `.userdata` / `.cache` / `.git` 等用户目录。
+use serde_json::Value;
+use std::cmp::Ordering;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const API_LATEST: &str = "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases/latest";
+const META_NAME: &str = "desktop.json";
+const MAX_META_BYTES: usize = 256 * 1024;
+const MAX_ZIP_BYTES: u64 = 256 * 1024 * 1024;
+const UA: &str = "pvp-desktop-updater";
+
+#[derive(Clone, Debug)]
+pub struct DesktopUpdate {
+    pub release_tag: String,
+    pub shell_version: String,
+    pub game_version: String,
+    pub zip_name: String,
+    pub zip_url: String,
+    pub zip_size: u64,
+    pub sha256: String,
+    pub notes: String,
+    pub available: bool,
+    /// new_shell / new_game / latest / newer_local_shell
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadedUpdate {
+    /// 解压后的顶层目录：`.cache/desktop-update/stage/plant-vs-plant-desktop-v0.86`
+    pub stage_content: PathBuf,
+}
+
+/// 解析为 (数字核心, 预发布标记, 预发布段)。预发布（test/rc）小于同核心正式版。
+/// 预发布段元素：(类型，数字，文本)：数字标识 < 字母标识；test < rc < 其它。
+fn parse_version_key(v: &str) -> (Vec<u64>, u8, Vec<(u8, u64, String)>) {
+    let s = v.trim().trim_start_matches(['v', 'V']).to_lowercase();
+    let (core_s, pre_s) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s.as_str(), None),
+    };
+    let mut core = Vec::new();
+    let mut cur = String::new();
+    for ch in core_s.chars() {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            core.push(cur.parse::<u64>().unwrap_or(0));
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        core.push(cur.parse::<u64>().unwrap_or(0));
+    }
+    if core.is_empty() {
+        core.push(0);
+    }
+    let Some(pre) = pre_s.map(str::trim).filter(|p| !p.is_empty()) else {
+        return (core, 1, Vec::new());
+    };
+    let mut parts = Vec::new();
+    for tok in pre.split(['.', '+']) {
+        if tok.is_empty() {
+            continue;
+        }
+        if tok.chars().all(|c| c.is_ascii_digit()) {
+            parts.push((0, tok.parse::<u64>().unwrap_or(0), String::new()));
+        } else {
+            let rank = if tok == "test" {
+                0
+            } else if tok == "rc" {
+                1
+            } else {
+                2
+            };
+            parts.push((1, rank, tok.to_string()));
+        }
+    }
+    (core, 0, parts)
+}
+
+/// 版本号按数字段 + 预发布后缀比较：v0.9 < v0.19 < v1.0.0-test.1 < v1.0.0。
+pub fn cmp_version(a: &str, b: &str) -> Ordering {
+    let (ka, ra, pa) = parse_version_key(a);
+    let (kb, rb, pb) = parse_version_key(b);
+    let n = ka.len().max(kb.len());
+    for i in 0..n {
+        let x = ka.get(i).copied().unwrap_or(0);
+        let y = kb.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    match ra.cmp(&rb) {
+        Ordering::Equal => {}
+        other => return other,
+    }
+    pa.cmp(&pb)
+}
+
+pub fn is_gitee_url(url: &str) -> bool {
+    if !url.starts_with("https://gitee.com/") {
+        return false;
+    }
+    let rest = &url["https://gitee.com/".len()..];
+    if rest.is_empty() {
+        return false;
+    }
+    !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn valid_zip_name(name: &str) -> bool {
+    name.starts_with("plant-vs-plant-desktop-")
+        && name.ends_with(".zip")
+        && name.len() <= 160
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.chars().any(|c| c.is_control())
+}
+
+fn asset_url_for(assets: &[Value], name: &str) -> Option<String> {
+    for a in assets {
+        if a.get("name").and_then(|v| v.as_str()) != Some(name) {
+            continue;
+        }
+        let url = a
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if is_gitee_url(url) && !url.contains("/archive/") {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// 用发行版 JSON 与 `desktop.json` 的 JSON 算出更新结论。
+/// 单独拆出来是为了能在单元测试里不联网校验。
+pub fn parse_desktop_update(
+    release: &Value,
+    meta: &Value,
+    shell_ver: &str,
+    game_ver: &str,
+) -> Result<DesktopUpdate, String> {
+    let release_tag = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if release_tag.is_empty() {
+        return Err("发行版信息缺少 tag_name".to_string());
+    }
+    let assets = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    if !meta.is_object() {
+        return Err("desktop.json 不是 JSON 对象".to_string());
+    }
+    let remote_shell = meta
+        .get("shell_version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if remote_shell.is_empty() {
+        return Err("desktop.json 缺少 shell_version".to_string());
+    }
+    let game_raw = meta
+        .get("game_version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let remote_game = if game_raw.is_empty() {
+        release_tag.clone()
+    } else {
+        game_raw
+    };
+    let zip_name = meta
+        .get("zip")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !valid_zip_name(&zip_name) {
+        return Err("desktop.json 的 zip 文件名不合法".to_string());
+    }
+    let zip_url = asset_url_for(assets, &zip_name)
+        .ok_or_else(|| format!("发行版里找不到桌面包 {}", zip_name))?;
+    let sha256 = meta
+        .get("sha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if !sha256.is_empty()
+        && (sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("desktop.json 的 sha256 不合法".to_string());
+    }
+    let meta_size = meta.get("zip_size").and_then(|v| v.as_u64()).unwrap_or(0);
+    let asset_size = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some(zip_name.as_str()))
+        .and_then(|a| a.get("size"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let zip_size = if asset_size > 0 { asset_size } else { meta_size };
+    let notes: String = meta
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(600)
+        .collect();
+
+    let shell_cmp = cmp_version(&remote_shell, shell_ver);
+    let game_cmp = cmp_version(&remote_game, game_ver);
+    let (available, reason) = if shell_cmp == Ordering::Greater {
+        (true, "new_shell".to_string())
+    } else if shell_cmp == Ordering::Equal && game_cmp == Ordering::Greater {
+        (true, "new_game".to_string())
+    } else if shell_cmp == Ordering::Less {
+        (false, "newer_local_shell".to_string())
+    } else {
+        (false, "latest".to_string())
+    };
+
+    Ok(DesktopUpdate {
+        release_tag,
+        shell_version: remote_shell,
+        game_version: remote_game,
+        zip_name,
+        zip_url,
+        zip_size,
+        sha256,
+        notes,
+        available,
+        reason,
+    })
+}
+
+fn curl_output(args: &[&str]) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.output().map_err(|e| {
+        format!(
+            "无法运行 curl.exe（需要 Windows 10 1803 及以上）：{}",
+            e
+        )
+    })
+}
+
+fn curl_stderr_tail(out: &std::process::Output) -> String {
+    let s = String::from_utf8_lossy(&out.stderr);
+    let s = s.trim().replace(['\r', '\n'], " ");
+    s.chars().take(240).collect()
+}
+
+fn curl_json(url: &str) -> Result<Value, String> {
+    if !is_gitee_url(url) {
+        return Err("更新地址不安全（只允许 https://gitee.com）".to_string());
+    }
+    let out = curl_output(&[
+        "-fsSL",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "20",
+        "-A",
+        UA,
+        url,
+    ])?;
+    if !out.status.success() {
+        let tail = curl_stderr_tail(&out);
+        return Err(if tail.is_empty() {
+            format!("请求失败（curl 退出码 {:?}）", out.status.code())
+        } else {
+            format!("请求失败：{}", tail)
+        });
+    }
+    if out.stdout.len() > MAX_META_BYTES {
+        return Err("发行版信息过大".to_string());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("返回内容不是合法 JSON：{}", e))
+}
+
+pub fn check(shell_ver: &str, game_ver: &str) -> Result<DesktopUpdate, String> {
+    let release = curl_json(API_LATEST)?;
+    let assets = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "发行版信息缺少 assets".to_string())?;
+    let Some(meta_url) = asset_url_for(assets, META_NAME) else {
+        // 只发了游戏本体、没打桌面包的版本：不是错误，保持当前桌面壳即可。
+        let release_tag = release
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if release_tag.is_empty() {
+            return Err("发行版信息缺少 tag_name".to_string());
+        }
+        return Ok(DesktopUpdate {
+            release_tag,
+            shell_version: shell_ver.to_string(),
+            game_version: game_ver.to_string(),
+            zip_name: String::new(),
+            zip_url: String::new(),
+            zip_size: 0,
+            sha256: String::new(),
+            notes: String::new(),
+            available: false,
+            reason: "no_manifest".to_string(),
+        });
+    };
+    let meta = curl_json(&meta_url)?;
+    parse_desktop_update(&release, &meta, shell_ver, game_ver)
+}
+
+pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<DownloadedUpdate, String> {
+    if !is_gitee_url(&info.zip_url) {
+        return Err("更新包地址不安全（只允许 https://gitee.com）".to_string());
+    }
+    let dir = root.join(".cache").join("desktop-update");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建更新缓存目录失败：{}", e))?;
+    let zip_path = dir.join("download.zip");
+    let part_path = dir.join("download.zip.part");
+    let stage_root = dir.join("stage");
+    let _ = fs::remove_file(&part_path);
+    if stage_root.exists() {
+        fs::remove_dir_all(&stage_root).map_err(|e| format!("清理旧更新缓存失败：{}", e))?;
+    }
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "300",
+        "-A",
+        UA,
+        "-o",
+    ])
+    .arg(&part_path)
+    .arg(&info.zip_url)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().map_err(|e| {
+        format!(
+            "无法运行 curl.exe（需要 Windows 10 1803 及以上）：{}",
+            e
+        )
+    })?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&part_path);
+        let tail = curl_stderr_tail(&out);
+        return Err(if tail.is_empty() {
+            format!("下载失败（curl 退出码 {:?}）", out.status.code())
+        } else {
+            format!("下载失败：{}", tail)
+        });
+    }
+    let meta = fs::metadata(&part_path).map_err(|e| format!("读不到下载的更新包：{}", e))?;
+    if meta.len() == 0 {
+        let _ = fs::remove_file(&part_path);
+        return Err("下载到的更新包是空的".to_string());
+    }
+    if meta.len() > MAX_ZIP_BYTES {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("更新包过大（{} 字节）", meta.len()));
+    }
+    if info.zip_size > 0 && meta.len() != info.zip_size {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!(
+            "更新包大小不符：期望 {} 字节，实际 {} 字节",
+            info.zip_size,
+            meta.len()
+        ));
+    }
+    if !info.sha256.is_empty() {
+        let got = sha256_hex_file(&part_path)?;
+        if !got.eq_ignore_ascii_case(&info.sha256) {
+            let _ = fs::remove_file(&part_path);
+            return Err("更新包校验失败（SHA-256 不一致）".to_string());
+        }
+    }
+    let stage_content = validate_and_extract_zip(&part_path, &stage_root)?;
+    let _ = fs::remove_file(&zip_path);
+    fs::rename(&part_path, &zip_path).map_err(|e| format!("保存更新包失败：{}", e))?;
+    Ok(DownloadedUpdate { stage_content })
+}
+
+fn validate_zip_entries(listing: &str) -> Result<String, String> {
+    let mut top: Option<String> = None;
+    let mut count = 0usize;
+    for raw in listing.lines() {
+        let line = raw.trim().trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let norm = line.replace('\\', "/");
+        let norm = norm.trim_end_matches('/');
+        if norm.is_empty() {
+            continue;
+        }
+        if norm.starts_with('/') || norm.contains(':') {
+            return Err(format!("更新包里有绝对路径：{}", line));
+        }
+        let parts: Vec<&str> = norm.split('/').collect();
+        if parts.is_empty() || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+            return Err(format!("更新包里有越界路径：{}", line));
+        }
+        let first = parts[0].to_string();
+        match &top {
+            None => top = Some(first),
+            Some(t) if *t != first => {
+                return Err("更新包里有多个顶层目录（不是桌面版发行包）".to_string())
+            }
+            _ => {}
+        }
+        count += 1;
+        if count > 20000 {
+            return Err("更新包文件数量异常".to_string());
+        }
+    }
+    let top = top.ok_or_else(|| "更新包是空的".to_string())?;
+    if !top.starts_with("plant-vs-plant-desktop-") {
+        return Err(format!("更新包顶层目录不符合桌面版命名：{}", top));
+    }
+    Ok(top)
+}
+
+fn validate_and_extract_zip(zip: &Path, stage_root: &Path) -> Result<PathBuf, String> {
+    let mut list_cmd = Command::new("tar.exe");
+    list_cmd
+        .arg("-tf")
+        .arg(zip)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    list_cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = list_cmd.output().map_err(|e| {
+        format!(
+            "无法运行 tar.exe（需要 Windows 10 1803 及以上）：{}",
+            e
+        )
+    })?;
+    if !out.status.success() {
+        let tail = curl_stderr_tail(&out);
+        return Err(format!("更新包不是有效的 zip：{}", tail));
+    }
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let top = validate_zip_entries(&listing)?;
+
+    fs::create_dir_all(stage_root).map_err(|e| format!("创建解压目录失败：{}", e))?;
+    let mut x_cmd = Command::new("tar.exe");
+    x_cmd
+        .arg("-xf")
+        .arg(zip)
+        .arg("-C")
+        .arg(stage_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    x_cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = x_cmd.output().map_err(|e| format!("解压更新包失败：{}", e))?;
+    if !out.status.success() {
+        let tail = curl_stderr_tail(&out);
+        return Err(format!("解压更新包失败：{}", tail));
+    }
+    let stage_content = stage_root.join(&top);
+    for need in ["pvp-desktop.exe", "VERSION", "src/webui.py", "release.json"] {
+        if !stage_content.join(need).is_file() {
+            return Err(format!("更新包缺少必要文件：{}", need));
+        }
+    }
+    let mut f = fs::File::open(stage_content.join("pvp-desktop.exe"))
+        .map_err(|e| format!("打不开更新包里的 pvp-desktop.exe：{}", e))?;
+    let mut hdr = [0u8; 2];
+    f.read_exact(&mut hdr)
+        .map_err(|_| "更新包里的 pvp-desktop.exe 不完整".to_string())?;
+    if &hdr != b"MZ" {
+        return Err("更新包里的 pvp-desktop.exe 不是有效的 Windows 程序".to_string());
+    }
+    Ok(stage_content)
+}
+
+// ------------------------------------------------------------------ SHA-256
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+    0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+    0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+    0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+    0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+    0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+    0xc67178f2,
+];
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+                0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut a = state[0];
+        let mut b = state[1];
+        let mut c = state[2];
+        let mut d = state[3];
+        let mut e = state[4];
+        let mut f = state[5];
+        let mut g = state[6];
+        let mut h = state[7];
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            Self::compress(&mut self.state, &block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total.wrapping_mul(8);
+        let mut pad = [0u8; 128];
+        pad[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        pad[self.buf_len] = 0x80;
+        let total = if self.buf_len < 56 { 64 } else { 128 };
+        pad[total - 8..total].copy_from_slice(&bit_len.to_be_bytes());
+        for chunk in pad[..total].chunks_exact(64) {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(chunk);
+            Self::compress(&mut self.state, &block);
+        }
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+pub fn sha256_hex_bytes(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn sha256_hex_file(path: &Path) -> Result<String, String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("读取更新包失败：{}", e))?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("读取更新包失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+// ------------------------------------------------------------------ 重启替换
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// 只有 exe 直接放在项目根目录（发行版布局）时才允许自动替换。
+/// 开发时 exe 在 `desktop/target/release/`，不执行覆盖。
+pub fn can_self_update(root: &Path) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(parent) = exe.parent() else {
+        return false;
+    };
+    let (Ok(parent), Ok(root)) = (fs::canonicalize(parent), fs::canonicalize(root)) else {
+        return false;
+    };
+    same_dir(&parent, &root)
+}
+
+const APPLY_PS1: &str = r#"param(
+  [Parameter(Mandatory=$true)][int]$OldPid,
+  [Parameter(Mandatory=$true)][string]$StageDir,
+  [Parameter(Mandatory=$true)][string]$RootDir,
+  [Parameter(Mandatory=$true)][string]$ExeName,
+  [Parameter(Mandatory=$true)][string]$StageRoot
+)
+$ErrorActionPreference = 'Stop'
+function Copy-Tree([string]$src, [string]$dst) {
+  if (Test-Path -LiteralPath $src -PathType Container) {
+    if (-not (Test-Path -LiteralPath $dst -PathType Container)) {
+      New-Item -ItemType Directory -Path $dst -Force | Out-Null
+    }
+    Get-ChildItem -LiteralPath $src -Force | ForEach-Object {
+      if ($_.Name -eq '.userdata' -or $_.Name -eq '.cache' -or $_.Name -eq '.git') { return }
+      Copy-Tree $_.FullName (Join-Path $dst $_.Name)
+    }
+  } else {
+    $parent = Split-Path -Parent $dst
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+      New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $src -Destination $dst -Force
+  }
+}
+$logDir = Join-Path $RootDir '.cache'
+try {
+  $deadline = (Get-Date).AddSeconds(20)
+  while ((Get-Process -Id $OldPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
+    Start-Sleep -Milliseconds 200
+  }
+  Start-Sleep -Milliseconds 400
+  Copy-Tree $StageDir $RootDir
+  # 1.0 布局迁移：按 release.json 的 cleanup 清理旧平铺根目录残留（只删普通文件）
+  $descPath = Join-Path $StageDir 'release.json'
+  if (Test-Path -LiteralPath $descPath -PathType Leaf) {
+    try {
+      $desc = Get-Content -LiteralPath $descPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($rel in @($desc.cleanup)) {
+        if (-not $rel -or ($rel -match '(^[\\/]|[A-Za-z]:|\.\.)')) { continue }
+        $old = Join-Path $RootDir $rel
+        if (Test-Path -LiteralPath $old -PathType Leaf) {
+          Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+        }
+      }
+    } catch {}
+  }
+  try { Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+  Start-Process -FilePath (Join-Path $RootDir $ExeName) -WorkingDirectory $RootDir
+} catch {
+  try {
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
+      New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    }
+    ("[desktop apply] " + (Get-Date -Format o) + "`n" + ($_ | Out-String)) |
+      Add-Content -LiteralPath (Join-Path $logDir 'desktop-update-error.log') -Encoding UTF8
+  } catch {}
+  try { Start-Process -FilePath (Join-Path $RootDir $ExeName) -WorkingDirectory $RootDir } catch {}
+}
+"#;
+
+fn spawn_powershell(script: &Path, args: &[String]) -> Result<(), String> {
+    for exe in ["powershell.exe", "pwsh.exe"] {
+        let mut cmd = Command::new(exe);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(script)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    Err("无法启动 PowerShell（需要 Windows PowerShell 5.1 或 PowerShell 7）".to_string())
+}
+
+/// 写入隐藏的替换脚本并启动它；调用方随后必须 shutdown 并退出当前进程。
+pub fn spawn_apply(root: &Path, downloaded: &DownloadedUpdate) -> Result<(), String> {
+    if !can_self_update(root) {
+        return Err(
+            "当前不是发行版运行目录（开发环境），不执行自动替换；请在解压后的 pvp-desktop.exe 目录运行"
+                .to_string(),
+        );
+    }
+    let stage_content = &downloaded.stage_content;
+    if !stage_content.join("pvp-desktop.exe").is_file() {
+        return Err("更新暂存目录不完整，请重新下载".to_string());
+    }
+    let stage_root = stage_content
+        .parent()
+        .ok_or_else(|| "更新暂存目录路径异常".to_string())?;
+    let dir = root.join(".cache").join("desktop-update");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{}", e))?;
+    let script = dir.join("apply.ps1");
+    let mut f = fs::File::create(&script).map_err(|e| format!("写入更新脚本失败：{}", e))?;
+    f.write_all(APPLY_PS1.as_bytes())
+        .map_err(|e| format!("写入更新脚本失败：{}", e))?;
+    drop(f);
+    let exe = std::env::current_exe().map_err(|e| format!("取不到当前 exe 路径：{}", e))?;
+    let exe_name = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "当前 exe 文件名异常".to_string())?
+        .to_string();
+    let args = vec![
+        "-OldPid".to_string(),
+        std::process::id().to_string(),
+        "-StageDir".to_string(),
+        stage_content.to_string_lossy().to_string(),
+        "-RootDir".to_string(),
+        root.to_string_lossy().to_string(),
+        "-ExeName".to_string(),
+        exe_name,
+        "-StageRoot".to_string(),
+        stage_root.to_string_lossy().to_string(),
+    ];
+    spawn_powershell(&script, &args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn version_compare() {
+        assert_eq!(cmp_version("0.1.1", "0.1.0"), Ordering::Greater);
+        assert_eq!(cmp_version("0.1.0", "0.1.0"), Ordering::Equal);
+        assert_eq!(cmp_version("v0.86", "v0.9"), Ordering::Greater);
+        assert_eq!(cmp_version("v0.19", "v0.9"), Ordering::Greater);
+        assert_eq!(cmp_version("0.1.0", "0.1"), Ordering::Equal);
+        assert_eq!(cmp_version("v0.86", "v0.87"), Ordering::Less);
+        assert_eq!(cmp_version("v1.0.0-test.1", "v1.0.0"), Ordering::Less);
+        assert_eq!(cmp_version("v1.0.0-test.1", "v1.0.0-test.2"), Ordering::Less);
+        assert_eq!(cmp_version("v1.0.0-test.2", "v1.0.0-rc.1"), Ordering::Less);
+        assert_eq!(cmp_version("v1.0.0-rc.1", "v1.0.0"), Ordering::Less);
+        assert_eq!(cmp_version("v1.0.0", "v1.0.0-test.9"), Ordering::Greater);
+    }
+
+    #[test]
+    fn gitee_url_check() {
+        assert!(is_gitee_url("https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/x.zip"));
+        assert!(!is_gitee_url("http://gitee.com/x"));
+        assert!(!is_gitee_url("https://evil.example/x.zip"));
+        assert!(!is_gitee_url("https://gitee.com.evil.example/x.zip"));
+        assert!(!is_gitee_url("https://gitee.com/"));
+        assert!(!is_gitee_url("https://gitee.com/a b.zip"));
+    }
+
+    #[test]
+    fn sha256_vectors() {
+        assert_eq!(
+            sha256_hex_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex_bytes(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn zip_entries_validation() {
+        assert_eq!(
+            validate_zip_entries(
+                "plant-vs-plant-desktop-v0.86/\nplant-vs-plant-desktop-v0.86/VERSION\n"
+            )
+            .unwrap(),
+            "plant-vs-plant-desktop-v0.86"
+        );
+        assert!(validate_zip_entries(
+            "plant-vs-plant-desktop-v0.86/VERSION\nother/VERSION\n"
+        )
+        .is_err());
+        assert!(validate_zip_entries("plant-vs-plant-desktop-v0.86/../evil\n").is_err());
+        assert!(validate_zip_entries("/abs/path\n").is_err());
+        assert!(validate_zip_entries("not-desktop/VERSION\n").is_err());
+    }
+
+    #[test]
+    fn parse_update_available_and_latest() {
+        let release = json!({
+            "tag_name": "v0.86",
+            "assets": [
+                {"name": "desktop.json", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/desktop.json"},
+                {"name": "plant-vs-plant-desktop-v0.86.zip", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/plant-vs-plant-desktop-v0.86.zip", "size": 12345}
+            ]
+        });
+        let meta = json!({
+            "shell_version": "0.1.1",
+            "game_version": "v0.86",
+            "zip": "plant-vs-plant-desktop-v0.86.zip",
+            "zip_size": 12345,
+            "sha256": "a".repeat(64),
+            "notes": "test"
+        });
+        let u = parse_desktop_update(&release, &meta, "0.1.0", "v0.86").unwrap();
+        assert!(u.available);
+        assert_eq!(u.reason, "new_shell");
+        assert_eq!(u.zip_size, 12345);
+        assert_eq!(u.zip_url, "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/plant-vs-plant-desktop-v0.86.zip");
+
+        let same = parse_desktop_update(&release, &meta, "0.1.1", "v0.86").unwrap();
+        assert!(!same.available);
+        assert_eq!(same.reason, "latest");
+
+        let newer_local = parse_desktop_update(&release, &meta, "0.2.0", "v0.85").unwrap();
+        assert!(!newer_local.available);
+        assert_eq!(newer_local.reason, "newer_local_shell");
+
+        // 壳没变但游戏版本更高：也提示更新（整包更新）
+        let meta_game = json!({
+            "shell_version": "0.1.1",
+            "game_version": "v0.87",
+            "zip": "plant-vs-plant-desktop-v0.86.zip"
+        });
+        let g = parse_desktop_update(&release, &meta_game, "0.1.1", "v0.86").unwrap();
+        assert!(g.available);
+        assert_eq!(g.reason, "new_game");
+    }
+
+    #[test]
+    fn parse_rejects_bad_meta() {
+        let release = json!({
+            "tag_name": "v0.86",
+            "assets": [
+                {"name": "plant-vs-plant-desktop-v0.86.zip", "browser_download_url": "https://evil.example/x.zip"}
+            ]
+        });
+        let meta = json!({
+            "shell_version": "0.1.1",
+            "zip": "plant-vs-plant-desktop-v0.86.zip"
+        });
+        assert!(parse_desktop_update(&release, &meta, "0.1.0", "v0.86").is_err());
+        let bad_zip = json!({"shell_version": "0.1.1", "zip": "../evil.zip"});
+        assert!(parse_desktop_update(&release, &bad_zip, "0.1.0", "v0.86").is_err());
+        let bad_sha = json!({"shell_version": "0.1.1", "zip": "plant-vs-plant-desktop-v0.86.zip", "sha256": "zz"});
+        assert!(parse_desktop_update(&release, &bad_sha, "0.1.0", "v0.86").is_err());
+    }
+
+    /// 手动联网验收入口：`cargo test --release live_check_and_stage -- --ignored --nocapture`
+    /// 需要 Gitee 最新发行版已带 desktop.json 与桌面包；默认不跑，不拖慢日常测试。
+    #[test]
+    #[ignore]
+    fn live_check_and_stage() {
+        let info = check("0.1.0", "v0.86").expect("live check should succeed");
+        assert!(info.available, "unexpected latest: {:?}", info);
+        let tmp = std::env::temp_dir().join(format!("pvp-update-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let d = download_and_stage(&tmp, &info).expect("download and stage should succeed");
+        assert!(d.stage_content.join("pvp-desktop.exe").is_file());
+        assert!(d.stage_content.join("VERSION").is_file());
+        assert!(d.stage_content.join("src").join("webui.py").is_file());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

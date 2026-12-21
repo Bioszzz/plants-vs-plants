@@ -49,10 +49,8 @@ import urllib.request
 import zipfile
 
 _CODE_DIR = os.path.dirname(os.path.abspath(__file__))
-_PARENT = os.path.dirname(_CODE_DIR)
-# 与 paths.py 同一规则：公开仓库在 src/ 下时，项目根是上一级；发行 zip/私有库平铺根目录。
-BASE_DIR = (_PARENT if os.path.basename(_CODE_DIR) == "src"
-            and os.path.isdir(os.path.join(_PARENT, "web")) else _CODE_DIR)
+# 1.0 统一布局：updater.py 在 <项目根>/src/，项目根是上一级。
+BASE_DIR = os.path.dirname(_CODE_DIR)
 
 # 与 webui.py 里保持一致（两个公开仓库之一；GitHub 那个是私有的，匿名查不到）
 GITEE_REPO = "Bioszzz/plants-vs-plants"
@@ -238,12 +236,27 @@ def read_version(base=None):
 
 
 def ver_key(v):
-    """版本号按【数字段】比较：v0.9 < v0.19 < v0.68 < v0.100。
+    """版本号按语义化版本比较：v0.9 < v0.19 < v1.0.0-test.1 < v1.0.0。
 
-    ★ 字符串比较会把 v0.9 判成大于 v0.19 —— 这个坑在 webui 里已经踩过一次。
+    ★ 字符串比较会把 v0.9 判成大于 v0.19；
+    ★ 只抽数字会把 v1.0.0-test.1 判成大于 v1.0.0，导致预发布版永远等不到正式版。
     """
-    nums = re.findall(r"\d+", v or "")
-    return tuple(int(x) for x in nums) if nums else (0,)
+    s = (v or "").strip().lower()
+    if s.startswith("v"):
+        s = s[1:]
+    core, sep, pre = s.partition("-")
+    nums = tuple(int(x) for x in re.findall(r"\d+", core)) or (0,)
+    if not sep or not pre.strip():
+        return (nums, 1, ())
+    parts = []
+    for tok in re.split(r"[.+]", pre):
+        if not tok:
+            continue
+        if tok.isdigit():
+            parts.append((0, int(tok), ""))
+        else:
+            parts.append((1, {"test": 0, "rc": 1}.get(tok, 2), tok))
+    return (nums, 0, tuple(parts))
 
 
 # ======================================================================
@@ -294,7 +307,9 @@ def _pick_patches(assets, tag):
     {from, to, url, size, name}；坏 URL / 非本版本一律跳过。
     """
     out = []
-    pat = re.compile(r"^plant-vs-plant-(v?\d+(?:\.\d+)*)-from-(v?\d+(?:\.\d+)*)\.patch$")
+    _VER_PAT = r"v?\d+(?:\.\d+)*(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?"
+    pat = re.compile(r"^plant-vs-plant-(%s)-from-(%s)\.patch$"
+                     % (_VER_PAT, _VER_PAT), re.I)
     for a in (assets or []):
         if not isinstance(a, dict):
             continue

@@ -16,6 +16,8 @@ const $ = (id) => document.getElementById(id);
 let ME = 0;              // 我是几号 —— 由服务端的 hello 告诉我们
 let TOTAL = 0;
 let catalog = [];        // 图鉴（含代价等富数据），用来渲染选牌卡片
+const PICKER_NS = 'picker';   // 选植物偏好：自配卡组 / 排序 / 使用次数（options.js）
+let PICKER_DIRTY = false;     // 设置弹层里改过选牌配置 → 关闭时重画当前题
 let busy = false;        // 防连点：提交后锁住，收到下一个 ask 才解锁
 let connected = false;
 let MY_ALIVE = true;     // 我还活着吗 —— 由场面里的 alive 字段决定
@@ -95,6 +97,8 @@ fetch('/api/catalog').then(r => r.json()).then(d => {
   // 【v0.60】图鉴补上来了 → 把正在显示的那道选牌题重画一遍。
   //   ★ 只重画 plant，且只在"还没提交"时重画 —— 否则会盖掉「已提交，等待其他玩家」。
   if (CUR_ASK && CUR_ASK.kind === 'plant' && !busy) renderPlant(CUR_ASK);
+  // 设置弹层开着时目录才回来 → 卡组编辑器也要补画，不能一直是空的
+  if ($('settings') && !$('settings').classList.contains('hidden')) renderDeckEditor();
 });
 loadNames();             // 【v0.35】把上次用的名字带出来
 fetch('/api/status').then(r => r.json()).then(st => {
@@ -131,7 +135,7 @@ function connectSSE() {
   };
   es.onerror = () => {
     // 连不上本地桥（一般是这个 python 进程被关了）
-    if (!connected) $('conn-err').textContent = '本地页面服务已断开，请重启 python webui.py';
+    if (!connected) $('conn-err').textContent = '本地页面服务已断开，请重启 python src/webui.py';
   };
 }
 
@@ -477,7 +481,10 @@ $('undo-go').onclick = () => {
 };
 $('undo-cancel').onclick = closeUndoPick;
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeUndoPick();
+  if (e.key === 'Escape') {
+    closeUndoPick();
+    if (!$('settings').classList.contains('hidden')) closeSettings();
+  }
 });
 
 /* 【v0.78】重做（Ctrl+Y 的右边那一半）：把上一次回退还回去。
@@ -934,6 +941,8 @@ function bindPick(sel, ev) {
       }
       document.querySelectorAll(sel).forEach(x => { x.disabled = true; });
       const raw = b.dataset.v;
+      // 选植物成功后记一次使用次数（常用排序的数据来源）；长按看简介在上一行已经吞掉。
+      if (ev.kind === 'plant') recordPlantUse(raw);
       let v = raw;
       if (ev.kind === 'release' || ev.kind === 'water_hp' || ev.kind === 'cut_half') v = raw === '1';
       else if (ev.kind === 'charge' || ev.kind === 'water_def' || ev.kind === 'target'
@@ -1044,54 +1053,371 @@ if (TOUCH) {
   }, true);
 }
 
+/* ---------- 选植物偏好：自配卡组 / 常用排序 / 使用统计 ----------
+   · 全部落在 .cache/options.json 的 picker 段（options.js），手机 / 桌面 / 浏览器
+     共用配置；纯逻辑在 picker.js（有 node 单测）。
+   · 选牌页只放两个紧凑下拉 + 一个「管理卡组」入口；卡组增删改序都在设置弹层里，
+     不挤占手机上一屏能看到的卡片数量。 */
+function loadPicker() {
+  return Picker.parse(optGet(PICKER_NS));
+}
+
+function savePicker(patch) {
+  optSet(PICKER_NS, patch);
+  PICKER_DIRTY = true;
+  return loadPicker();
+}
+
+function recordPlantUse(name) {
+  if (!name) return;
+  const o = loadPicker();
+  optSet(PICKER_NS, { use: Picker.bumpUse(o.use, name) });
+}
+
+function usageText(n) {
+  return n > 0 ? '用 ' + n + ' 次' : '';
+}
+
+/* 卡组编辑的撤销栈：每次改卡组前压一份旧顺序，最多保留最近 20 步。
+   目前只覆盖卡组增删/排序/全部加入/清空；使用统计清空仍是独立确认框。 */
+const DECK_HISTORY_MAX = 20;
+let DECK_HISTORY = [];
+let DECK_DRAG = null;
+
+function sameDeckOrder(a, b) {
+  return (a || []).join('\u0001') === (b || []).join('\u0001');
+}
+
+function pushDeckUndo(deck, label) {
+  DECK_HISTORY.push({ deck: (deck || []).slice(), label: label || '卡组修改' });
+  if (DECK_HISTORY.length > DECK_HISTORY_MAX) DECK_HISTORY.shift();
+}
+
+function renderDeckEditor() {
+  const boxList = $('deck-list'), boxPool = $('deck-pool');
+  if (!boxList || !boxPool) return;
+  let o = loadPicker();
+  const byName = {};
+  catalog.forEach(p => { byName[p.name] = p; });
+  let deck = o.deck.filter(n => byName[n]);
+  if (deck.length !== o.deck.length) {
+    // 牌池删改后卡组里可能残留旧名字：进设置页时顺手清掉，免得拖动列表里还挂着死项
+    optSet(PICKER_NS, { deck: deck });
+    o = loadPicker();
+  }
+  $('deck-count').textContent = deck.length
+    ? ('已选 ' + deck.length + ' / ' + catalog.length + ' 株')
+    : '还没加入植物';
+  const undoBtn = $('deck-undo');
+  if (undoBtn) {
+    undoBtn.disabled = !DECK_HISTORY.length;
+    undoBtn.title = DECK_HISTORY.length
+      ? ('撤销：' + DECK_HISTORY[DECK_HISTORY.length - 1].label)
+      : '没有可撤销的操作';
+  }
+  const addAllBtn = $('deck-add-all');
+  if (addAllBtn) addAllBtn.disabled = !!catalog.length && deck.length >= catalog.length;
+
+  let rows = '';
+  deck.forEach((n, i) => {
+    const p = byName[n];
+    const used = Picker.useCount(o.use, n);
+    const meta = [costText(p), usageText(used)].filter(Boolean).join(' · ');
+    rows += '<div class="deck-row" data-name="' + esc(n) + '">' +
+      '<span class="deck-grip" title="拖动排序" aria-label="拖动排序 ' + esc(n) + '">⋮⋮</span>' +
+      '<span class="deck-idx">' + (i + 1) + '</span>' +
+      '<span class="deck-main"><span class="deck-name">' + esc(n) + '</span>' +
+      '<span class="deck-meta">' + esc(meta) + '</span></span>' +
+      '<span class="deck-ops">' +
+      '<button class="iconbtn del" data-op="del" type="button" title="移出卡组" aria-label="移出 ' + esc(n) + '">×</button>' +
+      '</span></div>';
+  });
+  if (!rows) {
+    rows = '<div class="hint deck-empty">卡组为空：点「全部加入」或从下面挑；选牌时保持「全部」也不受影响。</div>';
+  }
+  boxList.innerHTML = rows;
+
+  const q = ($('deck-q').value || '').trim();
+  const inDeck = {};
+  deck.forEach(n => { inDeck[n] = true; });
+  const pool = catalog.filter(p => !inDeck[p.name] && (!q || pickMatch(p, q)));
+  $('deck-pool-count').textContent = q
+    ? (pool.length + ' 株匹配')
+    : (pool.length + ' 株可添加');
+  let items = '';
+  pool.forEach(p => {
+    const used = Picker.useCount(o.use, p.name);
+    const tail = [costText(p), used ? '用 ' + used + ' 次' : ''].filter(Boolean).join(' · ');
+    items += '<button class="deck-add" type="button" data-name="' + esc(p.name) + '">' +
+      '<span class="pick-no">' + (p.no || '??') + '</span>' +
+      '<span class="deck-add-main"><span class="deck-add-name">' + esc(p.name) + '</span>' +
+      '<span class="deck-add-cost">' + esc(tail) + '</span></span></button>';
+  });
+  if (!items) {
+    items = '<div class="hint">' +
+      (catalog.length && deck.length === catalog.length ? '全部植物都在卡组里了。' : '没有匹配的植物。') +
+      '</div>';
+  }
+  boxPool.innerHTML = items;
+}
+
+function renderSettings() {
+  const o = loadPicker();
+  $('set-deck-on').checked = o.deckOn;
+  $('set-sort').value = o.sort;
+  renderDeckEditor();
+}
+
+function openSettings(focusDeck) {
+  hidePlantTip();
+  PICKER_DIRTY = false;
+  renderSettings();
+  $('settings').classList.remove('hidden');
+  if (focusDeck) {
+    setTimeout(() => { const q = $('deck-q'); if (q) q.focus(); }, 30);
+  }
+}
+
+function closeSettings() {
+  $('settings').classList.add('hidden');
+  hidePlantTip();
+  if (PICKER_DIRTY && CUR_ASK && CUR_ASK.kind === 'plant' && !busy) redrawAsk();
+  PICKER_DIRTY = false;
+}
+
+(function initPickerSettings() {
+  $('btn-settings').onclick = () => openSettings(false);
+  $('btn-settings-connect').onclick = () => openSettings(true);
+  $('set-close').onclick = closeSettings;
+  $('settings').addEventListener('click', (e) => {
+    if (e.target === $('settings')) closeSettings();
+  });
+  $('set-deck-on').onchange = (e) => {
+    savePicker({ deckOn: !!e.target.checked });
+  };
+  $('set-sort').onchange = (e) => {
+    savePicker({ sort: e.target.value === 'default' ? 'default' : 'freq' });
+  };
+  $('deck-q').oninput = renderDeckEditor;
+  $('deck-list').onclick = (e) => {
+    const b = e.target.closest('button[data-op]');
+    if (!b || b.disabled) return;
+    const row = b.closest('.deck-row');
+    if (!row) return;
+    const name = row.dataset.name;
+    const o = loadPicker();
+    const i = o.deck.indexOf(name);
+    if (i < 0) return;
+    if (b.dataset.op === 'del') {
+      pushDeckUndo(o.deck, '移出 ' + name);
+      savePicker({ deck: Picker.removeDeck(o.deck, name) });
+      renderDeckEditor();
+    }
+  };
+  $('deck-pool').onclick = (e) => {
+    const b = e.target.closest('.deck-add');
+    if (!b) return;
+    const o = loadPicker();
+    const deck = Picker.addDeck(o.deck, b.dataset.name);
+    if (sameDeckOrder(deck, o.deck)) return;
+    pushDeckUndo(o.deck, '加入 ' + b.dataset.name);
+    savePicker({ deck: deck });
+    renderDeckEditor();
+  };
+  $('deck-add-all').onclick = () => {
+    const o = loadPicker();
+    const before = o.deck.slice();
+    let deck = before.slice();
+    catalog.forEach(p => { deck = Picker.addDeck(deck, p.name); });
+    if (sameDeckOrder(deck, before)) return;
+    pushDeckUndo(before, '全部加入');
+    savePicker({ deck: deck });
+    renderDeckEditor();
+  };
+  $('deck-clear').onclick = () => {
+    const o = loadPicker();
+    if (!o.deck.length) return;
+    if (!window.confirm('清空自配卡组？（可点「撤销」恢复）')) return;
+    pushDeckUndo(o.deck, '清空卡组');
+    savePicker({ deck: [] });
+    renderDeckEditor();
+  };
+  $('deck-undo').onclick = () => {
+    if (!DECK_HISTORY.length) return;
+    const step = DECK_HISTORY.pop();
+    savePicker({ deck: step.deck });
+    renderDeckEditor();
+  };
+  $('usage-clear').onclick = () => {
+    if (!window.confirm('清空所有植物的使用次数统计？')) return;
+    savePicker({ use: {} });
+    renderDeckEditor();
+  };
+
+  // 拖动排序：只认每行左侧手柄的 Pointer 事件（手机也能用）。
+  // 不用浏览器原生 drag&drop —— 手机 WebView 对它支持很差。
+  const deckList = $('deck-list');
+  const refreshDeckIndexes = () => {
+    deckList.querySelectorAll('.deck-row').forEach((r, i) => {
+      const n = r.querySelector('.deck-idx');
+      if (n) n.textContent = String(i + 1);
+    });
+  };
+  const finishDeckDrag = (e, canceled) => {
+    if (!DECK_DRAG || (e && e.pointerId !== DECK_DRAG.pointerId)) return;
+    const d = DECK_DRAG;
+    DECK_DRAG = null;
+    d.row.classList.remove('dragging');
+    deckList.classList.remove('dragging-list');
+    try { d.grip.releasePointerCapture(d.pointerId); } catch (err) {}
+    const names = Array.from(deckList.querySelectorAll('.deck-row')).map(r => r.dataset.name);
+    if (canceled || sameDeckOrder(names, d.startDeck)) {
+      renderDeckEditor();       // 取消或没动：把被拖动的 DOM 顺序还原成已保存顺序
+      return;
+    }
+    pushDeckUndo(d.startDeck, '拖动排序');
+    savePicker({ deck: names });
+    renderDeckEditor();
+  };
+  deckList.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.deck-grip');
+    if (!grip || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const row = grip.closest('.deck-row');
+    if (!row || DECK_DRAG) return;
+    e.preventDefault();
+    const o = loadPicker();
+    const startDeck = o.deck.slice();
+    try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+    row.classList.add('dragging');
+    deckList.classList.add('dragging-list');
+    DECK_DRAG = {
+      row: row, grip: grip, pointerId: e.pointerId, startDeck: startDeck
+    };
+  });
+  deckList.addEventListener('pointermove', (e) => {
+    if (!DECK_DRAG || e.pointerId !== DECK_DRAG.pointerId) return;
+    e.preventDefault();
+    const rect = deckList.getBoundingClientRect();
+    const edge = 26;
+    if (e.clientY < rect.top + edge) deckList.scrollTop -= 8;
+    else if (e.clientY > rect.bottom - edge) deckList.scrollTop += 8;
+    const row = DECK_DRAG.row;
+    const rows = Array.from(deckList.querySelectorAll('.deck-row'));
+    let inserted = false;
+    for (const r of rows) {
+      if (r === row) continue;
+      const r2 = r.getBoundingClientRect();
+      if (e.clientY < r2.top + r2.height / 2) {
+        deckList.insertBefore(row, r);
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) deckList.appendChild(row);
+    refreshDeckIndexes();
+  });
+  deckList.addEventListener('pointerup', (e) => finishDeckDrag(e, false));
+  deckList.addEventListener('pointercancel', (e) => finishDeckDrag(e, true));
+})();
+
 function renderPlant(ev) {
   const own = ev.own || {};
   // 用服务端发来的候选清单（它才是权威的），富数据从图鉴里取
-  let list = catalog;
+  let all = catalog;
   if (ev.catalog) {
-    list = ev.catalog.map(x => catalog.find(p => p.name === x.name) ||
+    all = ev.catalog.map(x => catalog.find(p => p.name === x.name) ||
       { name: x.name, line: x.line, cost_seed: 0, cost_hp: 0 });
   }
+  let opts = loadPicker();
+  let plan = Picker.plan(all, opts);
+  let pool = plan.items;
+
   // 搜索框：植物多了以后靠它快速定位。
   //   输数字 → 按编号搜：完整编号（"45"→水蜜桃）或耗种段（"4"→41/45 全出来）；
   //   输文字 → 按名称搜（也顺带匹配说明文字，如"免疫""连击"）。
+  // 工具栏只留两个紧凑下拉 + 管理入口；增删改序都收在设置弹层里。
+  const deckLabel = '我的卡组' + (opts.deck.length ? ' (' + opts.deck.length + ')' : '（空）');
   let h = '<div class="qtip">出牌阶段 —— 选一株植物（暗选，全员同时）</div>' +
     '<div class="qsub">你的生命 ' + own.hp + ' · 种子 ' + own.seeds + '</div>' +
+    '<div class="pk-tools">' +
+      '<label class="pk-field"><span>卡组</span><select id="pk-deck">' +
+        '<option value="all"' + (!opts.deckOn ? ' selected' : '') + '>全部</option>' +
+        '<option value="deck"' + (opts.deckOn ? ' selected' : '') + '>' + esc(deckLabel) + '</option>' +
+      '</select></label>' +
+      '<label class="pk-field"><span>排序</span><select id="pk-sort"' +
+        (plan.deckActive ? ' disabled' : '') + '>' +
+        '<option value="default"' + (opts.sort === 'default' ? ' selected' : '') + '>默认</option>' +
+        '<option value="freq"' + (opts.sort === 'freq' ? ' selected' : '') + '>常用</option>' +
+      '</select></label>' +
+      '<button class="pk-manage" id="pk-manage" type="button">管理卡组</button>' +
+    '</div>' +
+    '<div class="pk-note" id="pk-note"></div>' +
     '<div class="pk-search">' +
-    '<input id="pk-q" type="text" placeholder="搜编号（4=耗种4，45=水蜜桃）或名称" autocomplete="off">' +
-    '<span class="pk-count" id="pk-count"></span></div>' +
+      '<input id="pk-q" type="text" placeholder="搜编号（4=耗种4，45=水蜜桃）或名称" autocomplete="off">' +
+      '<span class="pk-count" id="pk-count"></span>' +
+    '</div>' +
     '<div class="picker" id="pk-list"></div>';
   setDeck(h);
-  const render = () => {
+
+  const drawList = () => {
     hidePlantTip();               // 卡片马上要重画，旧浮层指向的那张已经不在了
     const q = ($('pk-q').value || '').trim();
-    const shown = q ? list.filter(p => pickMatch(p, q)) : list;
-    $('pk-count').textContent = q ? (shown.length + '/' + list.length + ' 株') : '';
+    const shown = q ? pool.filter(p => pickMatch(p, q)) : pool;
+    $('pk-count').textContent = (q ? shown.length + '/' + pool.length : pool.length) +
+      ' 株' + (plan.deckActive ? ' · 我的卡组' : '');
+    const note = $('pk-note');
+    if (plan.deckFallback) {
+      note.textContent = plan.deckEmpty
+        ? '卡组为空：当前显示全部，请到「管理卡组」添加或切回「全部」。'
+        : '卡组里的植物本局都不可用：当前显示全部。';
+    } else {
+      note.textContent = '';
+    }
     let cards = '';
     shown.forEach(p => {
       // 【v0.53】卡片瘦身：不再把整条 p.line 铺进卡里。
       //   「生命之花」那条 p.line 有 197 字，在 148px 宽的卡里能撑 6 行 ——
       //   一屏只看得见四五株。现在卡里只留 编号 / 名字 / 耗种，
       //   整段简介挪到【悬停浮层】（showPlantTip，见本文件 renderPlant 上方）。
-      cards += '<button class="pick" data-v="' + p.name + '">' +
-        '<div class="pick-top">' +
-        '<span class="pick-art" style="' + artStyle(p.name) + '">' + p.name.charAt(0) + '</span>' +
-        '<span><span class="pick-no">' + (p.no || '??') + '</span>' +
-        '<span class="pick-name">' + p.name + '</span><br>' +
-        '<span class="pick-cost">' + costText(p) + '</span></span></div></button>';
+      cards += '<button class="pick" data-v="' + esc(p.name) + '">' +
+        '<span class="pick-art" style="' + artStyle(p.name) + '">' + esc(p.name.charAt(0)) + '</span>' +
+        '<span class="pick-body">' +
+          '<span class="pick-line"><span class="pick-no">' + esc(p.no || '??') + '</span>' +
+          '<span class="pick-name">' + esc(p.name) + '</span></span>' +
+          '<span class="pick-cost">' + esc(costText(p)) + '</span>' +
+        '</span></button>';
     });
-    if (!cards) cards = '<div class="hint">没有匹配「' + q + '」的植物</div>';
+    if (!cards) cards = '<div class="hint">没有匹配「' + esc(q) + '」的植物</div>';
     $('pk-list').innerHTML = cards;
     bindPick('.pick', ev);
   };
-  $('pk-q').oninput = render;
+  $('pk-q').oninput = drawList;
+  $('pk-deck').onchange = () => {
+    savePicker({ deckOn: $('pk-deck').value === 'deck' });
+    opts = loadPicker();
+    plan = Picker.plan(all, opts);
+    pool = plan.items;
+    $('pk-sort').disabled = plan.deckActive;
+    $('pk-sort').value = opts.sort;
+    $('pk-sort').title = plan.deckActive ? '我的卡组按设置里的顺序显示' : '全部牌池的排序方式';
+    drawList();
+  };
+  $('pk-sort').onchange = () => {
+    savePicker({ sort: $('pk-sort').value === 'default' ? 'default' : 'freq' });
+    opts = loadPicker();
+    plan = Picker.plan(all, opts);
+    pool = plan.items;
+    drawList();
+  };
+  $('pk-manage').onclick = () => openSettings(true);
+  $('pk-sort').title = plan.deckActive ? '我的卡组按设置里的顺序显示' : '全部牌池的排序方式';
 
   // 【v0.53】悬停 = 展开简介。
   //   用【事件委托】挂在容器上：搜索框每敲一个字都会重建卡片，逐个绑会重复绑。
   //   键盘 Tab 聚焦也走同一条路（onfocusin），不然纯键盘玩家看不到简介。
   const tipFor = (el, pin) => {
     if (!el || el.disabled) { hidePlantTip(); return; }
-    const p = list.find(x => x.name === el.dataset.v);
+    const p = all.find(x => x.name === el.dataset.v);
     if (p) showPlantTip(el, p, pin); else hidePlantTip();
   };
   const box = $('pk-list');
@@ -1129,7 +1455,7 @@ function renderPlant(ev) {
   box.onfocusout = () => hidePlantTip();
   box.onscroll = () => hidePlantTip(true);
 
-  render();
+  drawList();
 }
 
 /* 搜索匹配：数字查编号（耗种段优先命中一族），文字查名称和说明 */
