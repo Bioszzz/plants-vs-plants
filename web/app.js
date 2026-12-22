@@ -264,7 +264,9 @@ function checkUpdate(btn) {
       return;
     }
     if (!d.has_update) {
-      box.innerHTML = '已是最新（<span class="tag">' + d.latest + '</span>）';
+      box.innerHTML = '当前通道已是最新（通道最高 <span class="tag">' + d.latest +
+        '</span>' + (d.version ? '，当前 ' + d.version : '') +
+        (d.channel === 'test' ? '，测试通道' : d.channel === 'stable' ? '，稳定通道' : '') + '）';
       return;
     }
     // 【v0.65】发行版说明是 markdown，直接塞进页面会满屏 ## 和 *。
@@ -505,8 +507,8 @@ $('btn-redo').onclick = () => {
 };
 
 /* 【v0.76】导出本局录像 —— 直接写进项目的 .userdata/对局录像/，不进浏览器的下载目录。
-   ★ 用下载的话：文件名长、还得自己拼相对路径才能重放（`python replay.py .userdata/对局录像/xxx.json`）。
-     存进对局录像之后，`python replay.py` 不带参数就放最新那份。
+   ★ 用下载的话：文件名长、还得自己拼相对路径才能重放（`python src/replay.py .userdata/对局录像/xxx.json`）。
+     存进对局录像之后，`python src/replay.py` 不带参数就放最新那份。
    对局中途也能导（导的是"到此刻为止"的输入序列，重放会停在同一个地方）。 */
 $('btn-replay').onclick = () => {
   const b = $('btn-replay');
@@ -517,7 +519,7 @@ $('btn-replay').onclick = () => {
     .then(r => r.json())
     .then(j => {
       if (!j.ok) { addLog('（导出没成功：' + (j.err || '未知原因') + '）'); return; }
-      addLog('（录像已存进 .userdata/对局录像/' + j.name + '　重放：python replay.py）');
+      addLog('（录像已存进 .userdata/对局录像/' + j.name + '　重放：python src/replay.py）');
     })
     .catch(() => addLog('（导出请求没送到服务端）'))
     .finally(() => { b.disabled = false; b.textContent = '⭳ 录像'; });

@@ -21,6 +21,14 @@ h2:first-child{margin-top:4px}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;
   padding:11px 12px;margin:7px 0}
 .row{display:flex;align-items:center;gap:10px}
+.row.sep{padding-bottom:10px;border-bottom:1px solid var(--border);margin-bottom:10px}
+.seg{display:flex;gap:6px;flex:none}
+.segbtn{border:1px solid var(--border-strong);background:var(--bg);color:var(--text);
+  border-radius:8px;padding:6px 10px;font-size:12px;font-family:inherit;cursor:pointer}
+.segbtn:hover{border-color:var(--accent)}
+.segbtn.active{border-color:var(--accent);background:var(--accent-bg);
+  color:var(--accent-contrast);font-weight:600}
+.segbtn:disabled{opacity:.55;cursor:default}
 .nm{flex:1;min-width:0;font-size:14px;line-height:1.45}
 .hint{color:var(--muted);font-size:12px;line-height:1.5;margin-top:3px;word-break:break-all}
 .btn{border:1px solid var(--border-strong);background:var(--panel);
@@ -136,6 +144,16 @@ h2:first-child{margin-top:4px}
 
     <h2>关于与更新</h2>
     <div class="card">
+      <div class="row sep">
+        <div class="nm">更新通道
+          <div class="hint">稳定版只收正式版；测试版可收测试版和正式版。切到测试版后会立即按新通道检查。</div>
+          <div class="hint" id="upd-channel-note">正在读取当前通道…</div>
+        </div>
+        <div class="seg" role="group" aria-label="更新通道">
+          <button class="segbtn channel" type="button" data-channel="stable" aria-pressed="false">稳定版</button>
+          <button class="segbtn channel" type="button" data-channel="test" aria-pressed="false">测试版</button>
+        </div>
+      </div>
       <div class="row"><div class="nm">植物斗争 · 桌面壳
         <div class="hint">桌面壳 {{SHELL_VER}} · 游戏 {{GAME_VER}}</div>
         <div class="hint" id="upd-status">正在检查桌面壳更新…</div>
@@ -170,7 +188,7 @@ h2:first-child{margin-top:4px}
         <div class="zoom-preview-viewport" id="zoom-preview-viewport">
           <div class="zoom-preview-center">
             <div class="zoom-preview-inner" id="zoom-preview-inner">
-              <div class="pv-hero"><div><b>植物斗争</b><span>四大服务 · 关闭标签不会停服务</span></div><em>v0.86</em></div>
+              <div class="pv-hero"><div><b>植物斗争</b><span>四大服务 · 关闭标签不会停服务</span></div><em>{{GAME_VER}}</em></div>
               <div class="pv-card"><i>战</i><div><b>客户端</b><span>连接服务器或本机房主</span></div><u>新开</u></div>
               <div class="pv-card"><i>房</i><div><b>房主控制台</b><span>配规则、开局并观战</span></div><u>新开</u></div>
               <div class="pv-card"><i>试</i><div><b>多开试玩台</b><span>一台电脑开多个真人座位</span></div><u>新开</u></div>

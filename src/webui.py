@@ -3,12 +3,12 @@
 webui.py —— 网页版客户端（在浏览器里玩的联网客户端）
 
 用法：
-  python webui.py                        起客户端界面并自动打开浏览器
+  python src/webui.py                        起客户端界面并自动打开浏览器
                                          → 页面上填「服务器 IP / 端口」点连接
                                          → 或点「本机开一局（你 vs 电脑）」直接开打
-  python webui.py --server 1.2.3.4:8080  启动即连（跳过手填）
-  python webui.py --port 8100            指定【本地页面】端口（默认 8000）
-  python webui.py --no-browser           不自动开浏览器
+  python src/webui.py --server 1.2.3.4:8080  启动即连（跳过手填）
+  python src/webui.py --port 8100            指定【本地页面】端口（默认 8000）
+  python src/webui.py --no-browser           不自动开浏览器
 
 它是什么（重要）：
   它是【纯客户端】—— 浏览器版的 netclient，不是自带一局的玩具。
@@ -19,7 +19,7 @@ webui.py —— 网页版客户端（在浏览器里玩的联网客户端）
   所以「和谁打、打到几个人、谁是电脑」由【你连的那个服务端】决定。
 
 两种开局方式：
-  ① 连别人的/自己的服务器：房主运行 python netserver.py，
+  ① 连别人的/自己的服务器：房主运行 python src/netserver.py，
      其他人在页面上填房主的 IP（局域网用内网 IP）后点连接。
      【v0.22】房主不带参数运行时会自带一个【房主控制台】网页（默认 8090）：
      在浏览器里配 人数 / 电脑数 / 开局种子 / 游戏端口，点「开局」后全程观战。
@@ -138,10 +138,11 @@ def _ver_key(v):
     return updater.ver_key(v)
 
 
-def check_latest_release(timeout=6):
-    """问 Gitee 要最新发行版。返回 (latest, err, notes, asset_url, asset_size)。
+def check_latest_release(timeout=6, current=None, pref=None):
+    """问 Gitee 要当前更新通道（稳定 / 测试）可用的最高发行版。
 
-    拿到就 err=None；notes = 该发行版的说明正文（可能为空串）；
+    返回 (latest, err, notes, asset_url, asset_size)。拿到就 err=None；
+    notes = 该发行版的说明正文（可能为空串）；
     asset_url = 那个 zip 的下载地址（没有 zip 时为空串）。
 
     ★ 为什么不用 GitHub：那个仓库是私有的，匿名请求一律 404（连自己的 Release
@@ -155,9 +156,34 @@ def check_latest_release(timeout=6):
       两处各写一份的话"哪个字段叫什么"迟早分岔（v0.66 闪电链的教训）。
       这里保留函数名和五元组签名，调用方不用改。
     """
-    info = updater.fetch_latest(timeout=timeout)
+    if current is None:
+        current = read_version()
+    if pref is None:
+        pref = updater.read_channel_pref(paths.DATA_ROOT)
+    info = updater.fetch_latest(timeout=timeout, current=current, pref=pref)
     return (info["tag"] or None, info["err"] or None, info["notes"],
             info["asset_url"], info["asset_size"])
+
+
+def update_channel_state():
+    """给设置页用的更新通道状态：pref 是显式偏好（空=跟随版本号），channel 是实际通道。"""
+    cur = read_version()
+    pref = updater.read_channel_pref(paths.DATA_ROOT)
+    return {"ok": True, "version": cur, "pref": pref,
+            "channel": updater.effective_channel(cur, pref)}
+
+
+def set_update_channel(channel):
+    """保存用户在设置里选择的更新通道（stable / test）。"""
+    cur = read_version()
+    if not updater.release_channel(cur):
+        return {"ok": False, "err": "读不到有效的 VERSION，无法判断更新通道"}
+    ch = str(channel or "").strip().lower()
+    if ch not in ("stable", "test"):
+        return {"ok": False, "err": "更新通道只能是 stable 或 test"}
+    if not updater.write_channel_pref(ch, paths.DATA_ROOT):
+        return {"ok": False, "err": "写 .cache/update-channel.txt 失败"}
+    return {"ok": True, "version": cur, "pref": ch, "channel": ch}
 
 
 MIME = {".html": "text/html; charset=utf-8",
@@ -269,15 +295,22 @@ def _rule_args(rules):
 
 
 def update_check():
-    """给 /api/update-check 用的封装：本地版次 vs Gitee 公开发行版的最新 tag。
+    """给 /api/update-check 用的封装：本地版次 vs 当前更新通道的最新 tag。
     **只做比较，不下载任何东西**（下载/安装是下面 install_update 的事）。"""
     cur = read_version()
-    latest, err, notes, asset_url, asset_size = check_latest_release()
+    pref = updater.read_channel_pref(paths.DATA_ROOT)
+    ch = updater.effective_channel(cur, pref)
+    if not ch:
+        return {"ok": False, "err": "读不到有效的 VERSION，无法判断更新通道",
+                "version": cur, "page": RELEASES_PAGE}
+    latest, err, notes, asset_url, asset_size = check_latest_release(
+        current=cur, pref=pref)
     if err:
         return {"ok": False, "err": err, "version": cur, "page": RELEASES_PAGE}
     has = _ver_key(latest) > _ver_key(cur)
     return {"ok": True, "has_update": has,
             "version": cur, "latest": latest, "page": RELEASES_PAGE,
+            "channel": ch, "channel_pref": pref,
             # 【v0.65】把发行版说明也带上：前端只显示一行摘要，免得玩家还得点出去看
             "notes": notes,
             # 【v0.69】能不能一键更新：有 zip 地址才给按钮，否则只给发布页
@@ -304,7 +337,10 @@ def install_update():
         return {"ok": False, "err": "已经有一个更新在进行了"}
     try:
         cur = read_version()
-        info = updater.fetch_latest()
+        pref = updater.read_channel_pref(paths.DATA_ROOT)
+        if not updater.effective_channel(cur, pref):
+            return {"ok": False, "err": "读不到有效的 VERSION，无法判断更新通道"}
+        info = updater.fetch_latest(current=cur, pref=pref)
         if info["err"]:
             return {"ok": False, "err": info["err"]}
         if not info["tag"]:
@@ -561,7 +597,7 @@ class Mirror:
         nm = self._save(running=False)
         if nm:
             self.bus.push({"type": "msg",
-                           "text": "（本局录像已存到 .userdata/对局录像/%s　重放：python replay.py）" % nm})
+                           "text": "（本局录像已存到 .userdata/对局录像/%s　重放：python src/replay.py）" % nm})
 
     # ---------- 算 ----------
     def _schedule(self):
@@ -1181,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"skin": paths.desktop_skin()})
         if path == "/api/update-check":
             return self._json(update_check())
+        if path == "/api/update-channel":
+            return self._json(update_channel_state())
         if path == "/api/names":
             # 【v0.35】名字缓存：GET 读（进房页自动带出）、POST 写（见 do_POST）
             # 【v0.59】试玩台的座位页由后台钉死名字（不读缓存 —— 好几个座位共用
@@ -1313,7 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
         # 【v0.76】把本局录像【直接存进项目的 对局录像/】，返回文件名。
         #   ★ 为什么不做成浏览器下载：下载目录里堆一堆长名 json，想重放还得
         #     自己拼相对路径（用户原话："还要自己输文件名，默认文件名又很长"）。
-        #     存进项目里之后，`python replay.py` 不带参数就放最新那份。
+        #     存进项目里之后，`python src/replay.py` 不带参数就放最新那份。
         if path == "/api/replay-save":
             fn = self.replay_ref
             if fn is None:
@@ -1356,6 +1394,9 @@ class Handler(BaseHTTPRequestHandler):
                 session=self._session())  # 【v0.74.1】写本页那份 session
             return self._json({"ok": ok, "err": err,
                                "session": dict(self._session())})
+
+        if path == "/api/update-channel":
+            return self._json(set_update_channel(body.get("channel")))
 
         if path == "/api/update-install":
             # 【v0.69】一键更新：下载 → 校验 → 备份 → 覆盖（全在 updater.py 里）
@@ -1487,10 +1528,10 @@ class Handler(BaseHTTPRequestHandler):
 #  启动
 # ======================================================================
 USAGE = """用法：
-  python webui.py                        起客户端界面（页面上填服务器 IP 连接）
-  python webui.py --server 1.2.3.4:8080  启动即连
-  python webui.py --port 8100            本地页面端口（默认 8000）
-  python webui.py --no-browser           不自动开浏览器"""
+  python src/webui.py                        起客户端界面（页面上填服务器 IP 连接）
+  python src/webui.py --server 1.2.3.4:8080  启动即连
+  python src/webui.py --port 8100            本地页面端口（默认 8000）
+  python src/webui.py --no-browser           不自动开浏览器"""
 
 
 def parse_args(argv):
@@ -1575,7 +1616,7 @@ def main(argv=None):
     print("《植物斗争》客户端已启动：%s" % url)
     print("  · 在页面上填服务器 IP 后点「连接」；或点「本机开一局（你 vs 电脑）」。")
     print("  · 本进程只负责界面与转发，规则和结算都在服务端（netserver.py / engine.py）。")
-    print("  · 想看植物图鉴：另外跑 `python codex_server.py`（双击 图鉴.bat / sh 图鉴.sh），")
+    print("  · 想看植物图鉴：另外跑 `python src/codex_server.py`（双击 图鉴.bat / sh 图鉴.sh），")
     print("    那是独立页面，不占这个端口，也不需要对局开着。")
 
     if opt["server"]:

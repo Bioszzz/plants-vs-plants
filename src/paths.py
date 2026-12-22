@@ -8,6 +8,7 @@
         对局录像/               录像库（按房间子文件夹；含 _测试样例/）
     <项目>/.cache/             可随时清的临时数据，不进 git
         options.json           选项缓存（浏览器 localStorage 的替代品）
+        update-channel.txt     更新通道偏好（stable / test；没有则跟随当前版本）
         crash.log              安卓壳回流的崩溃原文
         _backup/               更新器覆盖前的旧文件
         _update_tmp/           更新器解压暂存
@@ -66,6 +67,7 @@ OPTIONS_FILE = os.path.join(CACHE_DIR, "options.json")
 _OPT_LOCK = threading.RLock()
 CRASH_LOG = os.path.join(CACHE_DIR, "crash.log")
 DESKTOP_SKIN_FILE = os.path.join(CACHE_DIR, "desktop-skin.txt")
+UPDATE_CHANNEL_FILE = os.path.join(CACHE_DIR, "update-channel.txt")
 BACKUP_DIR = os.path.join(CACHE_DIR, "_backup")
 UPDATE_TMP = os.path.join(CACHE_DIR, "_update_tmp")
 

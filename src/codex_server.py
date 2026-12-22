@@ -21,9 +21,9 @@
    借函数不复制实现，规则一改图鉴自动跟着变。
 
 用法：
-    python codex_server.py                 # 默认 8400，自动开浏览器
-    python codex_server.py --port 8500     # 指定端口（占用会自动往后找）
-    python codex_server.py --no-browser    # 手机 / 无桌面环境，只打印地址
+    python src/codex_server.py                 # 默认 8400，自动开浏览器
+    python src/codex_server.py --port 8500     # 指定端口（占用会自动往后找）
+    python src/codex_server.py --no-browser    # 手机 / 无桌面环境，只打印地址
 """
 
 import argparse

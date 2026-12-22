@@ -220,15 +220,15 @@
           var acts = el('div', 'inst-actions');
           if (it.state === 'running') {
             acts.appendChild(mkBtn('切过去', 'svc:open:' + it.key));
-            acts.appendChild(mkBtn('停止', 'svc:stop:' + it.key, 'stop'));
+            acts.appendChild(mkBtn('停止', 'svc:stop:' + it.key, 'danger'));
           } else if (it.state === 'starting') {
-            acts.appendChild(mkBtn('停止', 'svc:stop:' + it.key, 'stop'));
+            acts.appendChild(mkBtn('停止', 'svc:stop:' + it.key, 'danger'));
           } else if (it.state === 'stopped') {
             acts.appendChild(mkBtn('重开', 'svc:start:' + it.key));
-            acts.appendChild(mkBtn('移除', 'svc:forget:' + it.key));
+            acts.appendChild(mkBtn('移除', 'svc:forget:' + it.key, 'danger'));
           } else if (it.state === 'error') {
             acts.appendChild(mkBtn('重试', 'svc:start:' + it.key));
-            acts.appendChild(mkBtn('移除', 'svc:forget:' + it.key));
+            acts.appendChild(mkBtn('移除', 'svc:forget:' + it.key, 'danger'));
           }
           main.appendChild(acts);
           row.appendChild(main);
@@ -345,6 +345,18 @@
           notes.textContent = '';
         }
       }
+      var chNote = document.getElementById('upd-channel-note');
+      if (chNote) {
+        if (s.channel === 'test') chNote.textContent = '当前通道：测试版（测试版和正式版都会检查）';
+        else if (s.channel === 'stable') chNote.textContent = '当前通道：稳定版（只检查正式版）';
+        else chNote.textContent = '当前版本读不到，暂时无法判断更新通道';
+      }
+      Array.prototype.forEach.call(document.querySelectorAll('.channel'), function (b) {
+        var active = b.getAttribute('data-channel') === s.channel;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        b.disabled = !!s.channel_locked;
+      });
     }
     var lastUpdate = null;
     window.__pvpUpdate = function (s) {
@@ -477,6 +489,12 @@
           var t = b.getAttribute('data-opt');
           applyTheme(t);
           ipc('settings:theme:' + t);
+        });
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.channel'), function (b) {
+        b.addEventListener('click', function () {
+          if (b.disabled) return;
+          ipc('settings:channel:' + b.getAttribute('data-channel'));
         });
       });
       Array.prototype.forEach.call(document.querySelectorAll('[data-action]'), function (b) {

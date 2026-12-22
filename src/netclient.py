@@ -3,17 +3,17 @@
 netclient.py —— 联机版控制台客户端（在终端里玩，没有图形界面）
 
 用法：
-    python netclient.py                    连本机 127.0.0.1:8091
-    python netclient.py 1.2.3.4            连这个地址的 8091
-    python netclient.py 1.2.3.4 8091       连指定地址 + 端口
-    python netclient.py 1.2.3.4 8091 阿甲   顺手报个名字（战报里显示"阿甲(2号)"）
-    python netclient.py -h                 看这段说明
+    python src/netclient.py                    连本机 127.0.0.1:8091
+    python src/netclient.py 1.2.3.4            连这个地址的 8091
+    python src/netclient.py 1.2.3.4 8091       连指定地址 + 端口
+    python src/netclient.py 1.2.3.4 8091 阿甲   顺手报个名字（战报里显示"阿甲(2号)"）
+    python src/netclient.py -h                 看这段说明
 
 ★ 端口最容易填错：房主控制台默认的游戏端口是 **8091**，不是 8080。
   端口以房主页面上那个「游戏端口」为准。
-  老用法 `python netserver.py 3 1`（不传端口）默认仍是 8080，这时要显式写
-  `python netclient.py 127.0.0.1 8080`。
-★ 想要图形界面请用 `python webui.py`（浏览器里玩）—— 这个只适合在终端里打。
+  老用法 `python src/netserver.py 3 1`（不传端口）默认仍是 8080，这时要显式写
+  `python src/netclient.py 127.0.0.1 8080`。
+★ 想要图形界面请用 `python src/webui.py`（浏览器里玩）—— 这个只适合在终端里打。
 """
 
 import queue

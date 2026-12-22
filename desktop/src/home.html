@@ -70,7 +70,13 @@ body{
 .inst-actions button:hover,.inst-err button:hover,.seat-row button:hover{
   border-color:var(--accent);background:var(--hover);
 }
-.inst-actions button.stop:hover{border-color:var(--danger);color:var(--danger)}
+.inst-actions button.danger,.inst-err button.danger{
+  background:var(--danger-bg);border-color:var(--danger);color:var(--danger-text,#ffb0b0);
+}
+.inst-actions button.danger:hover,.inst-err button.danger:hover{
+  border-color:var(--danger);color:var(--danger-text,#ffb0b0);
+  background:color-mix(in srgb,var(--danger) 18%,var(--danger-bg));
+}
 .inst-err{
   display:flex;align-items:flex-start;gap:8px;margin-top:6px;font-size:11.5px;
   line-height:1.5;color:var(--danger);word-break:break-word;

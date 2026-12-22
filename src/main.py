@@ -3,12 +3,12 @@
 《植物斗争》Python 样品入口（多人热座）
 
 用法：
-    python main.py                 开一局热座（一台电脑轮流操作，边问边配）
-    python main.py -h              看这段说明
+    python src/main.py                 开一局热座（一台电脑轮流操作，边问边配）
+    python src/main.py -h              看这段说明
 
 它问什么：玩家人数 → 每个座位是人类还是电脑 → 开局种子 → 房间规则。
-想一次配好、开多个真人对打，用 `python playtest.py`（多开试玩台）；
-想联机，用 `python netserver.py` + `python webui.py`。
+想一次配好、开多个真人对打，用 `python src/playtest.py`（多开试玩台）；
+想联机，用 `python src/netserver.py` + `python src/webui.py`。
 
 规则见 `规则（现有）.md`，名词见 `名词表.md`。
 """

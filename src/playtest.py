@@ -9,9 +9,9 @@ playtest.py —— 本地试玩台：一个人开 N 个真人座位，一键打�
   配好人数 / 种子 / 规则，点一下，服务端和所有座位页一起就绪。
 
 用法：
-  python playtest.py                起试玩台并自动打开配置页（默认 8300）
-  python playtest.py --port 8400    换配置页端口
-  python playtest.py --no-browser   不自动开浏览器
+  python src/playtest.py                起试玩台并自动打开配置页（默认 8300）
+  python src/playtest.py --port 8400    换配置页端口
+  python src/playtest.py --no-browser   不自动开浏览器
 
 点「一键开局」之后它做了什么：
   1. 在本进程里起一个【真的】netserver.Room（游戏端口自动挑，也可以自己指定）；
@@ -781,9 +781,9 @@ class LabHandler(BaseHTTPRequestHandler):
 #  启动
 # ======================================================================
 USAGE = """用法：
-  python playtest.py                起试玩台并自动打开配置页（默认 8300）
-  python playtest.py --port 8400    配置页端口
-  python playtest.py --no-browser   不自动开浏览器
+  python src/playtest.py                起试玩台并自动打开配置页（默认 8300）
+  python src/playtest.py --port 8400    配置页端口
+  python src/playtest.py --no-browser   不自动开浏览器
 
 页面里配好 人数 / 电脑数 / 开局种子 / 游戏端口 / 座位名 / 房间规则，
 点「一键开局」：服务端 + N 个座位页（真·网页客户端）一起就绪，并自动开标签。"""

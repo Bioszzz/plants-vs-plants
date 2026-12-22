@@ -885,6 +885,12 @@ impl App {
     fn update_view_json(&self) -> serde_json::Value {
         let shell = SHELL_VERSION.to_string();
         let game = game_version(&self.root);
+        let pref = update::read_channel_pref(&self.root);
+        let channel = update::effective_channel(&game, &pref).unwrap_or("");
+        let channel_locked = matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Downloading
+        );
         let info = self.update_info.as_ref();
         let latest_shell = info.map(|i| i.shell_version.clone()).unwrap_or_default();
         let latest_game = info.map(|i| i.game_version.clone()).unwrap_or_default();
@@ -910,6 +916,9 @@ impl App {
                             "当前桌面壳 {} 比发行版页的 {} 新，保持现状。",
                             shell, i.shell_version
                         );
+                    }
+                    Some(i) if i.reason == "no_release" => {
+                        message = "当前更新通道还没有可用发行版，保持当前版本。".to_string();
                     }
                     Some(i) if i.reason == "no_manifest" => {
                         message = "当前发行版没有独立的桌面壳更新包，保持当前桌面壳；游戏本体仍可在「客户端」里更新。"
@@ -991,6 +1000,9 @@ impl App {
             "action_label": action_label,
             "check_label": check_label,
             "check_disabled": check_disabled,
+            "channel": channel,
+            "channel_pref": pref,
+            "channel_locked": channel_locked,
         })
     }
 
@@ -1027,10 +1039,42 @@ impl App {
         let proxy = self.proxy.clone();
         let shell = SHELL_VERSION.to_string();
         let game = game_version(&self.root);
+        let pref = update::read_channel_pref(&self.root);
         std::thread::spawn(move || {
-            let res = update::check(&shell, &game);
+            let res = update::check(&shell, &game, &pref);
             let _ = proxy.send_event(UserEvent::UpdateChecked(res));
         });
+    }
+
+    fn set_update_channel(&mut self, ch: &str) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Downloading
+        ) {
+            return;
+        }
+        let ch = ch.trim().to_lowercase();
+        if ch != "stable" && ch != "test" {
+            return;
+        }
+        if let Err(e) = update::write_channel_pref(&self.root, &ch) {
+            self.log(&format!(
+                "update_channel_write_failed {}",
+                e.replace(['\r', '\n'], " ")
+            ));
+            self.update_state = UpdateUiState::Error;
+            self.update_err = e;
+            self.push_update_state();
+            return;
+        }
+        self.log(&format!("update_channel_set {}", ch));
+        // 切通道就丢掉旧通道已下载的包，立即按新通道重新检查。
+        self.update_info = None;
+        self.update_downloaded = None;
+        self.update_err.clear();
+        self.update_state = UpdateUiState::Idle;
+        self.push_update_state();
+        self.start_update_check(false);
     }
 
     fn on_update_checked(&mut self, res: Result<update::DesktopUpdate, String>) {
@@ -1923,6 +1967,8 @@ fn main() -> wry::Result<()> {
                             {
                                 let _ = Command::new("explorer").arg(&app.root).spawn();
                             }
+                        } else if let Some(t) = msg.strip_prefix("settings:channel:") {
+                            app.set_update_channel(t);
                         } else if msg == "settings:check-update" {
                             app.start_update_check(false);
                         } else if msg == "settings:install-update" {
@@ -2067,5 +2113,15 @@ mod zoom_tests {
         assert!(html.contains("data-zoom-min=\"80\""));
         assert!(html.contains("data-zoom-max=\"180\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn home_action_buttons_align_mobile_danger_style() {
+        assert!(HOME_HTML.contains(".inst-actions button.danger"));
+        assert!(HOME_HTML.contains("var(--danger-bg)"));
+        assert!(SHELL_JS.contains("mkBtn('停止', 'svc:stop:' + it.key, 'danger')"));
+        assert!(SHELL_JS.contains("mkBtn('移除', 'svc:forget:' + it.key, 'danger')"));
+        assert!(!SHELL_JS.contains("'svc:stop:' + it.key, 'stop'"));
+        assert!(!HOME_HTML.contains(".inst-actions button.stop:hover"));
     }
 }

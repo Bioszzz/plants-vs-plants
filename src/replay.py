@@ -15,12 +15,12 @@
            who 谁, v 答案}。v 里的 Player 已折成 {"p": 编号}
 
 用法（在项目目录里直接跑，不用打路径）：
-    python replay.py                    # 重放最新一局
-    python replay.py --list             # 看看有哪些录像
-    python replay.py 2248               # 名字里带 2248 的那份（片段匹配）
-    python replay.py .userdata/对局录像/xxx.json   # 完整路径当然也行
-    python replay.py --out 战报.txt      # 战报写文件（不刷屏）
-    python replay.py --verify 原战报.txt # 重放并与原战报逐字比对
+    python src/replay.py                    # 重放最新一局
+    python src/replay.py --list             # 看看有哪些录像
+    python src/replay.py 2248               # 名字里带 2248 的那份（片段匹配）
+    python src/replay.py .userdata/对局录像/xxx.json   # 完整路径当然也行
+    python src/replay.py --out 战报.txt      # 战报写文件（不刷屏）
+    python src/replay.py --verify 原战报.txt # 重放并与原战报逐字比对
 """
 import io
 import json
@@ -555,7 +555,7 @@ def main(argv):
         done = [x for x in items if not is_live_replay(x[1])]
         pick = done[0] if done else (live[0] if live else None)
         if pick is None:
-            print(".userdata/对局录像/ 里还没有录像。先打一局，或 python replay.py --list 看看。")
+            print(".userdata/对局录像/ 里还没有录像。先打一局，或 python src/replay.py --list 看看。")
             return 1
         path = pick[2]
         print("（没指定文件，重放最新的：%s）\n" % pick[1])
@@ -563,7 +563,7 @@ def main(argv):
         path, note = resolve_path(path)
         if path is None:
             print(note)
-            print("试试：python replay.py --list")
+            print("试试：python src/replay.py --list")
             return 2
         if note:
             print("（%s）\n" % note)

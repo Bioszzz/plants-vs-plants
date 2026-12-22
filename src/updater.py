@@ -2,13 +2,16 @@
 """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版）
 
 用法：
-    python updater.py             检查 →（有新版就问一句）→ 下载 → 安装
-    python updater.py --check     只检查：有新版的退出码 1，已最新 0
-    python updater.py --yes       不询问，直接装（给脚本 / bat 用）
-    python updater.py --dry-run   只下载 + 校验，绝不覆盖
+    python src/updater.py             检查 →（有新版就问一句）→ 下载 → 安装
+    python src/updater.py --check     只检查：有新版的退出码 1，已最新 0
+    python src/updater.py --yes       不询问，直接装（给脚本 / bat 用）
+    python src/updater.py --dry-run   只下载 + 校验，绝不覆盖
 
 它做什么：
-    ① 问 Gitee 要公开发行版的最新 tag、完整 zip 和（若有）增量 .patch 地址；
+    ① 问 Gitee 要公开发行版列表，按更新通道选最高版本；通道默认跟随当前版本，
+       也可在设置里手动指定 `stable` / `test`（存 `.cache/update-channel.txt`）：
+       - 正式版默认只看正式版；测试版默认可看测试版，也能升到最终正式版；
+       - 正式版主动切测试通道后可看测试版；切回稳定通道后不再收测试包；
     ② 匹配当前版本时优先下载增量补丁；补丁基线不符/校验失败就自动回退完整 zip；
     ③ **校验**：zip 里不许有绝对路径或 `..`；完整包顶层只能有一个 `plant-vs-plant-vX.Y/`；
        补丁按旧发行树逐文件 SHA-256 校验基线；解压到临时目录后还要做语法/关键文件自检；
@@ -54,7 +57,8 @@ BASE_DIR = os.path.dirname(_CODE_DIR)
 
 # 与 webui.py 里保持一致（两个公开仓库之一；GitHub 那个是私有的，匿名查不到）
 GITEE_REPO = "Bioszzz/plants-vs-plants"
-API_LATEST = "https://gitee.com/api/v5/repos/%s/releases/latest" % GITEE_REPO
+API_RELEASES = "https://gitee.com/api/v5/repos/%s/releases?per_page=100" % GITEE_REPO
+API_TAG_PREFIX = "https://gitee.com/api/v5/repos/%s/releases/tags/" % GITEE_REPO
 RELEASES_PAGE = "https://gitee.com/%s/releases" % GITEE_REPO
 
 # 包里必须存在的文件 —— 少一个就说明这个 zip 不是本项目的可运行包。
@@ -80,6 +84,8 @@ PATCH_META_NAME = "patch.json"
 PATCH_SCHEMA = 1
 PATCH_FILES_DIR = "files/"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_VER_TAG_RE = re.compile(
+    r"^v?\d+(?:\.\d+)*(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$", re.I)
 
 
 def _sha256_bytes(data):
@@ -259,6 +265,86 @@ def ver_key(v):
     return (nums, 0, tuple(parts))
 
 
+def is_prerelease_version(v):
+    """版本号里带 `-` 后缀就是预发布（如 v1.0.0-test.1 / v1.0.0-rc.1）。"""
+    return "-" in (v or "").strip()
+
+
+def release_channel(v):
+    """当前版本号自带的通道：有效正式版返回 stable，有效预发布返回 test，否则空串。"""
+    s = (v or "").strip()
+    if not s or s == "?" or not _VER_TAG_RE.match(s):
+        return ""
+    return "test" if is_prerelease_version(s) else "stable"
+
+
+def channel_file(base=None):
+    """更新通道偏好文件：`<数据根>/.cache/update-channel.txt`。"""
+    return os.path.join(base or BASE_DIR, ".cache", "update-channel.txt")
+
+
+def read_channel_pref(base=None):
+    """读用户显式选择的更新通道；没选过/文件坏了返回空串（跟随当前版本）。"""
+    try:
+        with io.open(channel_file(base), "r", encoding="utf-8") as f:
+            s = f.read().strip().lower()
+    except OSError:
+        return ""
+    return s if s in ("stable", "test") else ""
+
+
+def write_channel_pref(channel, base=None):
+    """保存用户显式选择的更新通道；只接受 stable / test。"""
+    ch = (channel or "").strip().lower()
+    if ch not in ("stable", "test"):
+        return False
+    path = channel_file(base)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="ascii", newline="\n") as f:
+            f.write(ch + "\n")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def effective_channel(current, pref=""):
+    """当前实际使用的更新通道：显式偏好优先，否则跟随版本号；版本无效返回空串。"""
+    natural = release_channel(current)
+    if not natural:
+        return ""
+    p = (pref or "").strip().lower()
+    return p if p in ("stable", "test") else natural
+
+
+def pick_release(releases, current, pref=""):
+    """从 Gitee 发行版列表里选当前通道可用的最高版本。
+
+    正式版通道只挑非预发布；测试版通道测试版和正式版都可选（正式版比
+    同号预发布高，所以 test 用户最终能收到 1.0.0）。`pref` 是用户在设置里
+    显式选的通道，非空时覆盖版本号自带通道。返回原 dict 或 None。
+    """
+    ch = effective_channel(current, pref)
+    if not ch or not isinstance(releases, list):
+        return None
+    best = None
+    best_tag = ""
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not _VER_TAG_RE.match(tag):
+            continue
+        pre = is_prerelease_version(tag) or bool(rel.get("prerelease"))
+        if ch == "stable" and pre:
+            continue
+        if best is None or ver_key(tag) > ver_key(best_tag):
+            best, best_tag = rel, tag
+    return best
+
+
 # ======================================================================
 # 二、问 Gitee
 # ======================================================================
@@ -332,21 +418,34 @@ def _pick_patches(assets, tag):
     return out
 
 
-def fetch_latest(timeout=15):
-    """返回 dict(tag, notes, asset_url, asset_size, err)。
+def fetch_latest(timeout=15, current=None, pref=None, base=None):
+    """按当前版本与用户选择的更新通道，返回可用的最高发行版信息。
+
+    返回 dict(tag, notes, asset_url, asset_size, patches, channel, err)。
+    通道规则：设置里显式选了 stable / test 就优先用；否则跟随版本号
+    （`-test` 等预发布版本看测试通道，可升到最终正式版；正式版只看正式版，
+    永远不会被测试包推着走）。读不到合法 VERSION 时直接报错。
 
     ★ 失败一律变成 err 字段，绝不抛异常 —— 调用它的可能是网页请求线程。
     ★ Gitee 的坑一：查不到也常返回 200（contents 给 []、releases 给 null），
-      所以判据必须是"解析出来有没有 tag_name"，不能只看状态码。
+      所以判据必须是"解析出来有没有可用的发行版"。
     ★ Gitee 的坑二：assets 里混着源码归档，见 _pick_asset 的注释。
     ★ Gitee 的坑三：asset 只给 name 和 url，**没有 size 字段** ——
       所以 asset_size 恒为 0，下载时的大小校验只能跳过；
       真正兜底的是"PK 头 + zip 结构 + import 试跑"这三道。
+    ★ 列表接口可能不带 assets（或为空）时，再按 tag 取一次详情。
     """
+    cur = read_version(base) if current is None else current
+    if pref is None:
+        pref = read_channel_pref(base)
+    ch = effective_channel(cur, pref)
     out = {"tag": "", "notes": "", "asset_url": "", "asset_size": 0,
-           "patches": [], "err": ""}
-    req = urllib.request.Request(API_LATEST, headers={
-        "User-Agent": "%s/%s" % (UA, read_version() or "?")})
+           "patches": [], "channel": ch, "err": ""}
+    if not ch:
+        out["err"] = "读不到有效的 VERSION，无法判断更新通道"
+        return out
+    req = urllib.request.Request(API_RELEASES, headers={
+        "User-Agent": "%s/%s" % (UA, cur or "?")})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
@@ -360,15 +459,34 @@ def fetch_latest(timeout=15):
     try:
         data = json.loads(raw)
     except ValueError:
-        out["err"] = "发行版信息不是合法 JSON"
+        out["err"] = "发行版列表不是合法 JSON"
         return out
-    if not isinstance(data, dict) or not (data.get("tag_name") or "").strip():
+    if data is None or data == []:
         out["err"] = "发布页上还没有发行版"
         return out
-
-    out["tag"] = data["tag_name"].strip()
-    out["notes"] = (data.get("body") or "").strip()
-    best = _pick_asset(data.get("assets"), out["tag"])
+    if not isinstance(data, list):
+        out["err"] = "发行版列表格式不对"
+        return out
+    chosen = pick_release(data, cur, pref)
+    if chosen is None:
+        label = "测试" if ch == "test" else "稳定"
+        out["err"] = "发布页上还没有适合当前%s通道的发行版" % label
+        return out
+    tag = str(chosen.get("tag_name") or "").strip()
+    if not isinstance(chosen.get("assets"), list) or not chosen.get("assets"):
+        try:
+            url = API_TAG_PREFIX + urllib.parse.quote(tag, safe="")
+            req2 = urllib.request.Request(url, headers={
+                "User-Agent": "%s/%s" % (UA, cur or "?")})
+            with urllib.request.urlopen(req2, timeout=timeout) as resp:
+                detail = json.loads(resp.read().decode("utf-8", "replace"))
+            if isinstance(detail, dict) and str(detail.get("tag_name") or "").strip() == tag:
+                chosen = detail
+        except Exception:
+            pass
+    out["tag"] = tag
+    out["notes"] = (chosen.get("body") or "").strip()
+    best = _pick_asset(chosen.get("assets"), tag)
     if best is None:
         out["err"] = "这个发行版没有附带 zip（只有说明？）"
         return out
@@ -377,7 +495,7 @@ def fetch_latest(timeout=15):
         out["asset_size"] = int(best.get("size") or 0)
     except (TypeError, ValueError):
         out["asset_size"] = 0
-    out["patches"] = _pick_patches(data.get("assets"), out["tag"])
+    out["patches"] = _pick_patches(chosen.get("assets"), tag)
     return out
 
 
@@ -1170,11 +1288,13 @@ def _progress(done, total):
     sys.stdout.flush()
 
 
-def plan(base=None):
+def plan(base=None, pref=None):
     """检查（不安装）。返回 (cur, info, has_update)。"""
     base = base or BASE_DIR
     cur = read_version(base)
-    info = fetch_latest()
+    if pref is None:
+        pref = read_channel_pref(base)
+    info = fetch_latest(current=cur, pref=pref, base=base)
     has = bool(info["tag"]) and ver_key(info["tag"]) > ver_key(cur)
     return cur, info, has
 
@@ -1182,13 +1302,15 @@ def plan(base=None):
 USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版）
 
 用法：
-    python updater.py              检查 →（有新版就问一句）→ 下载 → 安装
-    python updater.py --check      只检查：有新版的退出码 1，已最新 0
-    python updater.py --yes  /  -y 不询问，直接装（给脚本 / bat 用）
-    python updater.py --dry-run    只下载 + 校验，绝不覆盖
-    python updater.py -h / --help  看这段说明
+    python src/updater.py              检查 →（有新版就问一句）→ 下载 → 安装
+    python src/updater.py --check      只检查：有新版的退出码 1，已最新 0
+    python src/updater.py --yes  /  -y 不询问，直接装（给脚本 / bat 用）
+    python src/updater.py --dry-run    只下载 + 校验，绝不覆盖
+    python src/updater.py -h / --help  看这段说明
 
 它只覆盖 zip / 补丁里真实存在的那些文件：.userdata/、dist/、.cache/ 一律不碰。
+更新通道默认跟随当前版本：正式版只收正式版；带 `-test` 的版本可收测试版和最终正式版。
+可在设置页手动切换稳定/测试通道（保存在 .cache/update-channel.txt，优先于版本号）。
 完整包装完必须关掉程序重新打开（或壳里停全部服务）—— 现在跑的仍然是旧代码。
 """
 

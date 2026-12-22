@@ -3,15 +3,15 @@
 netserver.py —— 联机版服务端（房主运行）
 
 用法：
-  python netserver.py
+  python src/netserver.py
       房主控制台模式：在浏览器里配好 人数 / 电脑数 / 开局种子 / 游戏端口 再点「开局」，
       整局都能在控制台看战报和场面（房主只观战、不下场），打完还能直接再开一局。
-  python netserver.py [人数] [电脑数] [端口] [开局种子]
+  python src/netserver.py [人数] [电脑数] [端口] [开局种子]
       立刻按这些参数开局，打完一局就退出（脚本 / 测试用的老用法，行为不变）。
-      例：python netserver.py 3 1 8080 5   → 3 人局含 1 电脑，2 人连接，开局每人 5 颗种子
-  python netserver.py --console-port 9000   控制台端口（默认 8090，被占自动往后找）
-  python netserver.py --no-console          不起控制台（纯命令行）
-  python netserver.py --rule mult_cap=0     房间规则（可重复）—— 这里 = 倍耗不封顶
+      例：python src/netserver.py 3 1 8080 5   → 3 人局含 1 电脑，2 人连接，开局每人 5 颗种子
+  python src/netserver.py --console-port 9000   控制台端口（默认 8090，被占自动往后找）
+  python src/netserver.py --no-console          不起控制台（纯命令行）
+  python src/netserver.py --rule mult_cap=0     房间规则（可重复）—— 这里 = 倍耗不封顶
 
 其他人运行 netclient.py（控制台版）/ webui.py（网页版）连到这台机器的 IP。
 
@@ -661,7 +661,7 @@ class Room:
         ★ 为什么每局一个房间子文件夹：同一间「再来一局」都归在一起，按房间看录像
           / 统计胜率方便；房间目录用时间+来源+短 tag，同机多开不会互相覆盖。
         ★ 为什么要「进行中」：对局中途崩了 / 房主强杀进程，局末那次根本不会执行。
-          有了它，最坏情况也只丢最后半回合 —— 而且这份文件本身就能 `replay.py` 重放。
+          有了它，最坏情况也只丢最后半回合 —— 而且这份文件本身就能 `src/replay.py` 重放。
 
         为什么落盘而不是让玩家从网页点下载：
           · 本机局是 webui 起的【子进程】，进程里的 Game 对象网页端根本够不着；
@@ -710,7 +710,7 @@ class Room:
                 os.remove(os.path.join(d, self._running_replay))
             except OSError:
                 pass
-            self.bus.emit("—— 本局录像已保存：.userdata/对局录像/%s（重放：python replay.py %s）——"
+            self.bus.emit("—— 本局录像已保存：.userdata/对局录像/%s（重放：python src/replay.py %s）——"
                           % (nm, nm))
             return nm
         except Exception as e:       # noqa: BLE001 —— 录像失败绝不能影响对局本身
@@ -1900,18 +1900,18 @@ def _rules_usage_lines():
 
 # ======================================================================
 USAGE = """用法：
-  python netserver.py                          房主控制台模式（浏览器里配参数开局）
-  python netserver.py --open                   同上，并自动打开浏览器（双击 bat 走这条）
-  python netserver.py [人数] [电脑数] [端口] [开局种子]
+  python src/netserver.py                          房主控制台模式（浏览器里配参数开局）
+  python src/netserver.py --open                   同上，并自动打开浏览器（双击 bat 走这条）
+  python src/netserver.py [人数] [电脑数] [端口] [开局种子]
                                                立刻开局，打完就退出
-  python netserver.py ... --keep               同上，但打完【不退出】：客户端重连
+  python src/netserver.py ... --keep               同上，但打完【不退出】：客户端重连
                                                同一端口就是下一局（座位名/战绩保留）
-  python netserver.py --console-port 9000      控制台端口（默认 8090，被占自动往后找）
-  python netserver.py --no-console             不起控制台
-  python netserver.py --no-record              【测试用】不往 对局录像/ 落盘
+  python src/netserver.py --console-port 9000      控制台端口（默认 8090，被占自动往后找）
+  python src/netserver.py --no-console             不起控制台
+  python src/netserver.py --no-record              【测试用】不往 对局录像/ 落盘
                                                （内存录制照旧，回退仍然能用）
-  python netserver.py --rule mult_cap=0        房间规则（可重复；这里 = 丝瓜王朝不封顶）
-  python netserver.py --bot-level random       电脑强度：novice（默认，初级）/ random（随机）
+  python src/netserver.py --rule mult_cap=0        房间规则（可重复；这里 = 丝瓜王朝不封顶）
+  python src/netserver.py --bot-level random       电脑强度：novice（默认，初级）/ random（随机）
 
 """ + "\n".join(_rules_usage_lines())
 

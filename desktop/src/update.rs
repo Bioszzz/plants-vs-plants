@@ -19,9 +19,11 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const API_LATEST: &str = "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases/latest";
+const API_RELEASES: &str =
+    "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases?per_page=100";
+const API_TAG_PREFIX: &str = "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases/tags/";
 const META_NAME: &str = "desktop.json";
-const MAX_META_BYTES: usize = 256 * 1024;
+const MAX_META_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ZIP_BYTES: u64 = 256 * 1024 * 1024;
 const UA: &str = "pvp-desktop-updater";
 
@@ -123,6 +125,105 @@ pub fn is_gitee_url(url: &str) -> bool {
         return false;
     }
     !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn is_release_tag(tag: &str) -> bool {
+    let s = tag.trim();
+    let core = s
+        .strip_prefix('v')
+        .or_else(|| s.strip_prefix('V'))
+        .unwrap_or(s);
+    !core.is_empty()
+        && core.chars().any(|c| c.is_ascii_digit())
+        && core
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+}
+
+fn is_prerelease_version(v: &str) -> bool {
+    v.trim().contains('-')
+}
+
+fn update_channel(game_ver: &str) -> Option<&'static str> {
+    let s = game_ver.trim();
+    if s.is_empty() || s == "?" || !is_release_tag(s) {
+        return None;
+    }
+    Some(if is_prerelease_version(s) { "test" } else { "stable" })
+}
+
+/// 用户显式选择的通道；没选过或文件内容非法返回空串（跟随当前版本）。
+pub fn read_channel_pref(root: &Path) -> String {
+    let path = root.join(".cache").join("update-channel.txt");
+    let Ok(s) = fs::read_to_string(path) else {
+        return String::new();
+    };
+    let s = s.trim().to_lowercase();
+    if s == "stable" || s == "test" {
+        s
+    } else {
+        String::new()
+    }
+}
+
+/// 保存显式通道偏好，供桌面壳和游戏本体更新器共用。
+pub fn write_channel_pref(root: &Path, ch: &str) -> Result<(), String> {
+    let ch = ch.trim().to_lowercase();
+    if ch != "stable" && ch != "test" {
+        return Err("更新通道只能是 stable 或 test".to_string());
+    }
+    let dir = root.join(".cache");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建更新缓存目录失败：{}", e))?;
+    let path = dir.join("update-channel.txt");
+    let tmp = dir.join("update-channel.txt.tmp");
+    fs::write(&tmp, format!("{}\n", ch)).map_err(|e| format!("写入更新通道失败：{}", e))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("保存更新通道失败：{}", e))
+}
+
+/// 实际使用的通道：显式偏好优先，否则跟随版本号；版本无效返回 None。
+pub fn effective_channel(game_ver: &str, pref: &str) -> Option<&'static str> {
+    let natural = update_channel(game_ver)?;
+    match pref.trim().to_lowercase().as_str() {
+        "stable" => Some("stable"),
+        "test" => Some("test"),
+        _ => Some(natural),
+    }
+}
+
+/// 按当前版本与显式偏好从发行版列表挑最高版本：正式版默认只挑正式版，
+/// 测试版默认可挑预发布，也能升到最终正式版；草稿永远跳过。
+fn select_release<'a>(
+    releases: &'a [Value],
+    game_ver: &str,
+    pref: &str,
+) -> Result<Option<&'a Value>, String> {
+    let channel = effective_channel(game_ver, pref)
+        .ok_or_else(|| "读不到有效的 VERSION，无法判断更新通道".to_string())?;
+    let mut best: Option<&Value> = None;
+    let mut best_tag = String::new();
+    for rel in releases {
+        if rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let tag = rel
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !is_release_tag(tag) {
+            continue;
+        }
+        let pre = is_prerelease_version(tag)
+            || rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+        if channel == "stable" && pre {
+            continue;
+        }
+        if best.is_none() || cmp_version(tag, &best_tag) == Ordering::Greater {
+            best = Some(rel);
+            best_tag = tag.to_string();
+        }
+    }
+    Ok(best)
 }
 
 fn valid_zip_name(name: &str) -> bool {
@@ -312,8 +413,45 @@ fn curl_json(url: &str) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("返回内容不是合法 JSON：{}", e))
 }
 
-pub fn check(shell_ver: &str, game_ver: &str) -> Result<DesktopUpdate, String> {
-    let release = curl_json(API_LATEST)?;
+pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdate, String> {
+    if effective_channel(game_ver, pref).is_none() {
+        return Err("读不到有效的 VERSION，无法判断更新通道".to_string());
+    }
+    let raw = curl_json(API_RELEASES)?;
+    let releases = raw
+        .as_array()
+        .ok_or_else(|| "发行版列表格式不对".to_string())?;
+    let Some(selected) = select_release(releases, game_ver, pref)? else {
+        return Ok(DesktopUpdate {
+            release_tag: String::new(),
+            shell_version: shell_ver.to_string(),
+            game_version: game_ver.to_string(),
+            zip_name: String::new(),
+            zip_url: String::new(),
+            zip_size: 0,
+            sha256: String::new(),
+            notes: String::new(),
+            available: false,
+            reason: "no_release".to_string(),
+        });
+    };
+    let mut release = selected.clone();
+    if release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(true)
+    {
+        let tag = release
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !tag.is_empty() {
+            let detail_url = format!("{}{}", API_TAG_PREFIX, tag);
+            release = curl_json(&detail_url)?;
+        }
+    }
     let assets = release
         .get("assets")
         .and_then(|v| v.as_array())
@@ -731,13 +869,50 @@ function Copy-Tree([string]$src, [string]$dst) {
     Copy-Item -LiteralPath $src -Destination $dst -Force
   }
 }
+function Safe-CleanupRel([string]$rel) {
+  if (-not $rel) { return $false }
+  $r = $rel.Replace('\', '/')
+  if ($r.StartsWith('/') -or ($r -match '^[A-Za-z]:') -or $r.Contains('..')) { return $false }
+  $parts = $r.Split('/')
+  if ($parts.Length -eq 0) { return $false }
+  $top = $parts[0]
+  if ($top -eq '.userdata' -or $top -eq '.cache' -or $top -eq '.git' -or $top -eq 'VERSION') { return $false }
+  return $true
+}
+function Clear-ProgramTree([string]$root) {
+  Get-ChildItem -LiteralPath $root -Force | ForEach-Object {
+    if ($_.Name -eq '.userdata' -or $_.Name -eq '.cache' -or $_.Name -eq '.git') { return }
+    Remove-Item -LiteralPath $_.FullName -Recurse -Force
+  }
+}
+function Write-UpdateLog([string]$name, [string]$text) {
+  try {
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
+      New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    }
+    ("[desktop apply] " + (Get-Date -Format o) + "`n" + $text) |
+      Add-Content -LiteralPath (Join-Path $logDir $name) -Encoding UTF8
+  } catch {}
+}
 $logDir = Join-Path $RootDir '.cache'
+$backupDir = ''
+$copyStarted = $false
 try {
   $deadline = (Get-Date).AddSeconds(20)
   while ((Get-Process -Id $OldPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
     Start-Sleep -Milliseconds 200
   }
+  if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {
+    throw '旧进程 20 秒内未退出，已取消更新；没有改动任何程序文件。'
+  }
   Start-Sleep -Milliseconds 400
+  $backupDir = Join-Path $logDir ('desktop-update-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  if (Test-Path -LiteralPath $backupDir) {
+    $backupDir = Join-Path $logDir ('desktop-update-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+  }
+  New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+  Copy-Tree $RootDir $backupDir
+  $copyStarted = $true
   Copy-Tree $StageDir $RootDir
   # 1.0 布局迁移：按 release.json 的 cleanup 清理旧平铺根目录残留（只删普通文件）
   $descPath = Join-Path $StageDir 'release.json'
@@ -745,8 +920,8 @@ try {
     try {
       $desc = Get-Content -LiteralPath $descPath -Raw -Encoding UTF8 | ConvertFrom-Json
       foreach ($rel in @($desc.cleanup)) {
-        if (-not $rel -or ($rel -match '(^[\\/]|[A-Za-z]:|\.\.)')) { continue }
-        $old = Join-Path $RootDir $rel
+        if (-not (Safe-CleanupRel ([string]$rel))) { continue }
+        $old = Join-Path $RootDir ([string]$rel)
         if (Test-Path -LiteralPath $old -PathType Leaf) {
           Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
         }
@@ -754,16 +929,29 @@ try {
     } catch {}
   }
   try { Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+  try {
+    Get-ChildItem -LiteralPath $logDir -Directory -Filter 'desktop-update-backup-*' |
+      Sort-Object LastWriteTime -Descending |
+      Select-Object -Skip 2 |
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  } catch {}
+  Write-UpdateLog 'desktop-update.log' ('更新成功；备份保留在 ' + $backupDir)
   Start-Process -FilePath (Join-Path $RootDir $ExeName) -WorkingDirectory $RootDir
 } catch {
-  try {
-    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
-      New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+  $errText = ($_ | Out-String)
+  Write-UpdateLog 'desktop-update-error.log' ("更新失败：" + $errText + "`n备份目录：" + $backupDir)
+  if ($copyStarted -and $backupDir -and (Test-Path -LiteralPath $backupDir -PathType Container)) {
+    try {
+      Clear-ProgramTree $RootDir
+      Copy-Tree $backupDir $RootDir
+      Write-UpdateLog 'desktop-update-error.log' ('已回滚旧版本：' + $backupDir)
+    } catch {
+      Write-UpdateLog 'desktop-update-error.log' ("回滚也失败：" + ($_ | Out-String))
     }
-    ("[desktop apply] " + (Get-Date -Format o) + "`n" + ($_ | Out-String)) |
-      Add-Content -LiteralPath (Join-Path $logDir 'desktop-update-error.log') -Encoding UTF8
-  } catch {}
-  try { Start-Process -FilePath (Join-Path $RootDir $ExeName) -WorkingDirectory $RootDir } catch {}
+  }
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) {
+    try { Start-Process -FilePath (Join-Path $RootDir $ExeName) -WorkingDirectory $RootDir } catch {}
+  }
 }
 "#;
 
@@ -812,7 +1000,9 @@ pub fn spawn_apply(root: &Path, downloaded: &DownloadedUpdate) -> Result<(), Str
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{}", e))?;
     let script = dir.join("apply.ps1");
     let mut f = fs::File::create(&script).map_err(|e| format!("写入更新脚本失败：{}", e))?;
-    f.write_all(APPLY_PS1.as_bytes())
+    // Windows PowerShell 5.1 读无 BOM 的脚本会按系统 ANSI 解码，中文会让脚本解析失败。
+    f.write_all(&[0xEF, 0xBB, 0xBF])
+        .and_then(|_| f.write_all(APPLY_PS1.as_bytes()))
         .map_err(|e| format!("写入更新脚本失败：{}", e))?;
     drop(f);
     let exe = std::env::current_exe().map_err(|e| format!("取不到当前 exe 路径：{}", e))?;
@@ -854,6 +1044,63 @@ mod tests {
         assert_eq!(cmp_version("v1.0.0-test.2", "v1.0.0-rc.1"), Ordering::Less);
         assert_eq!(cmp_version("v1.0.0-rc.1", "v1.0.0"), Ordering::Less);
         assert_eq!(cmp_version("v1.0.0", "v1.0.0-test.9"), Ordering::Greater);
+    }
+
+    #[test]
+    fn release_selection_follows_channel() {
+        let releases = vec![
+            json!({"tag_name": "v0.86", "prerelease": false, "assets": []}),
+            json!({"tag_name": "v1.0.0-test.1", "prerelease": true, "assets": []}),
+            json!({"tag_name": "v1.0.0-test.2", "prerelease": true, "assets": []}),
+            json!({"tag_name": "v1.0.0", "prerelease": false, "assets": []}),
+            json!({"tag_name": "v1.0.1-test.1", "prerelease": true, "assets": []}),
+            json!({"tag_name": "v2.0.0", "prerelease": false, "draft": true, "assets": []}),
+        ];
+        assert_eq!(update_channel("v0.86"), Some("stable"));
+        assert_eq!(update_channel("v1.0.0-test.1"), Some("test"));
+        assert_eq!(update_channel("?"), None);
+        let stable = select_release(&releases, "v0.86", "").unwrap().unwrap();
+        assert_eq!(stable["tag_name"], "v1.0.0");
+        let test = select_release(&releases, "v1.0.0-test.1", "").unwrap().unwrap();
+        assert_eq!(test["tag_name"], "v1.0.1-test.1");
+        let final_rels: Vec<Value> = releases
+            .iter()
+            .filter(|r| r["tag_name"] != "v1.0.1-test.1")
+            .cloned()
+            .collect();
+        let final_stable = select_release(&final_rels, "v1.0.0-test.2", "").unwrap().unwrap();
+        assert_eq!(final_stable["tag_name"], "v1.0.0");
+        // 显式切换：正式版可主动看测试版；测试版可切回只看稳定版
+        let stable_to_test = select_release(&releases, "v0.86", "test").unwrap().unwrap();
+        assert_eq!(stable_to_test["tag_name"], "v1.0.1-test.1");
+        let test_to_stable = select_release(&releases, "v1.0.0-test.1", "stable")
+            .unwrap()
+            .unwrap();
+        assert_eq!(test_to_stable["tag_name"], "v1.0.0");
+        assert_eq!(effective_channel("v0.86", "test"), Some("test"));
+        assert_eq!(effective_channel("v0.86", ""), Some("stable"));
+        assert_eq!(effective_channel("v1.0.0-test.1", "stable"), Some("stable"));
+        assert_eq!(effective_channel("?", "test"), None);
+        assert!(select_release(&releases, "?", "").is_err());
+        let pref_dir = std::env::temp_dir().join(format!(
+            "pvp-channel-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&pref_dir).unwrap();
+        assert_eq!(read_channel_pref(&pref_dir), "");
+        assert!(write_channel_pref(&pref_dir, "test").is_ok());
+        assert_eq!(read_channel_pref(&pref_dir), "test");
+        assert!(write_channel_pref(&pref_dir, "stable").is_ok());
+        assert_eq!(read_channel_pref(&pref_dir), "stable");
+        assert!(write_channel_pref(&pref_dir, "auto").is_err());
+        assert_eq!(read_channel_pref(&pref_dir), "stable");
+        let _ = std::fs::remove_dir_all(&pref_dir);
+        assert!(APPLY_PS1.contains("desktop-update-backup-"));
+        assert!(APPLY_PS1.contains("已回滚旧版本"));
+        assert!(APPLY_PS1.contains("Safe-CleanupRel"));
     }
 
     #[test]
@@ -966,7 +1213,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_check_and_stage() {
-        let info = check("0.1.0", "v0.86").expect("live check should succeed");
+        let info = check("0.1.0", "v0.86", "").expect("live check should succeed");
         assert!(info.available, "unexpected latest: {:?}", info);
         let tmp = std::env::temp_dir().join(format!("pvp-update-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);

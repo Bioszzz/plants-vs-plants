@@ -37,6 +37,7 @@
   标题形如 `客户端 #1`、`客户端 #2`……；不同入口可同时开、各跑各的 python 进程。
 - **首页实例列表**（对齐安卓 POC）：每张入口卡下面列出该入口全部实例：运行中显示端口 +「切过去」「停止」；
   启动中显示「启动中…」「停止」；已停止显示「重开」「移除」；启动失败显示错误 +「重试」「移除」。
+  「停止」「移除」沿用安卓 POC 的 `danger` 红色样式，「重开」「重试」「切过去」保持普通按钮。
 - 试玩台开局后，座位标签插在**对应试玩台实例的标签后面**（`座位1 · 真人1`、`座位2 · 真人2`），
   从试玩台点开局会把座位标签补齐；多个试玩台实例各有各的一套座位（按 `owner_key` 归属）。
 - **关标签（×）= 只关视图，不杀服务**（同安卓 POC）：首页仍显示实例「运行中」，可再点「切过去」重建标签。
@@ -99,16 +100,24 @@
 ## 桌面壳自动更新
 
 - 桌面壳启动时会在后台自动检查一次，设置页「关于与更新」也会显示状态并提供「检查更新 / 下载更新 / 重启并更新」。
-  更新源就是 Gitee 仓库 `Bioszzz/plants-vs-plants` 的最新 Release（和游戏本体更新同一个仓库）。
+  更新源是 Gitee 仓库 `Bioszzz/plants-vs-plants` 的 Release 列表（和游戏本体更新同一个仓库）。
+- 更新通道默认跟随当前游戏版本：版本号带 `-test`（或其它 `-` 后缀）时走测试通道，可以收到更高的测试版，也可以升到最终正式版；
+  正式版默认只收正式版，不会自动升到测试版。设置页「关于与更新 → 更新通道」可以手动切「稳定版 / 测试版」，
+  偏好写到 `.cache/update-channel.txt`（优先于版本号）：正式版可主动切测试版，测试版也可切回稳定版；
+  切回稳定版后不再收测试包，当前版本高于稳定版发行版时也不会自动降级。切换后会丢掉旧通道已下载的包并立即重新检查。
+  没有可用发行版时显示「当前更新通道还没有可用发行版」，不报错也不改动文件。
 - Release 里额外挂一个 `desktop.json`（由 `tools/make_release.py --desktop` 在打桌面包时一起生成并上传）：
-  `shell_version`（读 `desktop/Cargo.toml`）、`game_version`、`zip`、`zip_size`、`sha256`、`notes`。
+  `schema`、`release_tag`、`shell_version`（读 `desktop/Cargo.toml`）、`game_version`、`zip`、`zip_size`、`sha256`、`notes`。
   桌面壳用自身 `SHELL_VERSION` 与 `game_version` 比较：壳版本更高，或壳相同但游戏版本更高时提示更新；
   本地壳版本更高时不会反向降级。
 - 下载用 Windows 自带的 `curl.exe`，解压/列目录用 Windows 自带的 `tar.exe`（都需要 Windows 10 1803+）；
   下载后校验大小、SHA-256、单顶层目录、`pvp-desktop.exe`（PE 头）与必要文件，再暂存到 `.cache/desktop-update/stage/`。
-- 点「重启并更新」会先停掉当前实例，再由隐藏的 PowerShell 脚本等旧进程退出后把暂存目录内容覆盖回项目根目录并启动新的
-  `pvp-desktop.exe`；复制时跳过 `.userdata` / `.cache` / `.git`，不删除用户数据和其他未在包内的文件。
-  失败会把错误写到 `.cache/desktop-update-error.log` 并尽量重新启动旧 exe。
+- 点「重启并更新」会先停掉当前实例，再由隐藏的 PowerShell 脚本等旧进程退出；旧进程 20 秒内没退出就中止，不改任何程序文件。
+  确认退出后先把当前程序文件备份到 `.cache/desktop-update-backup-时间戳/`，再覆盖暂存目录并启动新的 `pvp-desktop.exe`。
+  复制时跳过 `.userdata` / `.cache` / `.git`；`release.json` 的旧文件清理只删普通文件，且拒绝绝对路径、盘符、`..` 以及
+  `.userdata` / `.cache` / `.git` / `VERSION`。
+- 覆盖或启动失败时，会用刚才的备份把程序文件恢复成旧版本再尝试启动旧 exe；错误、失败原因和备份路径写到
+  `.cache/desktop-update-error.log`，成功写 `.cache/desktop-update.log`。备份只保留最近两份，其它数据目录不动。
 - 开发环境（exe 在 `desktop/target/release/`，不在项目根目录）只允许检查，不执行自动替换，避免覆盖仓库。
   手动联网验收：`cargo test --release live_check_and_stage -- --ignored --nocapture`。
 
