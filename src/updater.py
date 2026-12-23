@@ -33,6 +33,7 @@
   不会把用户数据搞丢的方式。
 """
 
+import concurrent.futures
 import errno
 import hashlib
 import io
@@ -699,34 +700,179 @@ def _local_changed_files(files, base):
     return changed
 
 
+def _read_local_tree_file(base, rel):
+    p = os.path.join(base, *rel.split("/"))
+    try:
+        with open(p, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _tree_local_chunk_map(files, base):
+    """读取本地文件并按文件重置 CDC 建块哈希表：{(sha, len): bytes}。"""
+    chunks = {}
+    files_data = {}
+    for f in files:
+        data = _read_local_tree_file(base, f["path"])
+        if data is None:
+            continue
+        files_data[f["path"]] = data
+        for off, ln in chunkdiff.iter_chunks(data):
+            blob = data[off:off + ln]
+            key = (_sha256_bytes(blob), ln)
+            if key not in chunks:
+                chunks[key] = blob
+    return files_data, chunks
+
+
+def _tree_chunked_needed_parts(manifest, files, base):
+    _files_data, local_chunks = _tree_local_chunk_map(files, base)
+    needed = set()
+    for c in manifest["chunks"]:
+        if (c["h"], c["n"]) not in local_chunks:
+            needed.add(c["p"])
+    return needed
+
+
+def _download_parts(manifest, needed_parts, asset_urls, progress=None):
+    """并发下载缺失分片（固定 8 线程上限），逐个校验大小与 SHA-256。"""
+    pids = sorted(needed_parts)
+    if not pids:
+        return {}
+    jobs = []
+    for pid in pids:
+        pmeta = manifest["parts"][pid]
+        url = (asset_urls or {}).get(pmeta["name"], "")
+        if not url:
+            raise BadPackage("发行版里缺少分片 %s" % pmeta["name"])
+        jobs.append((pid, pmeta, url))
+    total_expected = sum(pmeta["size"] for _pid, pmeta, _url in jobs)
+    lock = threading.Lock()
+    progress_bytes = {pid: 0 for pid, _pmeta, _url in jobs}
+
+    def report(pid, n):
+        with lock:
+            progress_bytes[pid] = n
+            cur = sum(progress_bytes.values())
+            if progress:
+                progress(cur, total_expected)
+
+    def fetch(pid, pmeta, url):
+        data = download_raw(
+            url, progress=lambda n, _t: report(pid, n),
+            max_bytes=min(MAX_DOWNLOAD, pmeta["size"] + 1024 * 1024))
+        if len(data) != pmeta["size"] or _sha256_bytes(data) != pmeta["sha256"]:
+            raise BadPackage("分片校验失败：%s" % pmeta["name"])
+        return pid, data
+
+    results = {}
+    workers = min(8, len(jobs))
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    futures = [executor.submit(fetch, pid, pmeta, url) for pid, pmeta, url in jobs]
+    try:
+        for fut in concurrent.futures.as_completed(futures):
+            pid, data = fut.result()
+            results[pid] = data
+    except Exception:
+        for fut in futures:
+            fut.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise
+    executor.shutdown(wait=True)
+    return results
+
+
+def _tree_chunks_by_file(manifest, files):
+    """per-file-v1 的块不跨文件边界；把 chunks 切成每文件对应的块列表。"""
+    chunks = manifest["chunks"]
+    out = []
+    idx = 0
+    pos = 0
+    for f in files:
+        arr = []
+        while pos < f["end"]:
+            if idx >= len(chunks):
+                raise BadPackage("内容索引块数量不足：%s" % f["path"])
+            c = chunks[idx]
+            if pos + c["n"] > f["end"]:
+                raise BadPackage("内容索引块跨文件边界：%s" % f["path"])
+            arr.append(c)
+            pos += c["n"]
+            idx += 1
+        if pos != f["end"]:
+            raise BadPackage("内容索引文件范围不连续：%s" % f["path"])
+        out.append(arr)
+    if idx != len(chunks):
+        raise BadPackage("内容索引块多出文件范围")
+    return out
+
+
+def _zip_tree_bytes(top, files, local):
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for f in files:
+            data = local.get(f["path"])
+            if data is None:
+                raise BadPackage("缺少文件：%s" % f["path"])
+            zf.writestr(top + "/" + f["path"], data)
+    return bio.getvalue()
+
+
 def estimate_tree_index_download(raw_manifest, base):
     """只读扫描本地文件，算出走内容索引时需要下载多少字节的分片。"""
     manifest, _top, files = _parse_tree_index(raw_manifest)
-    changed = _local_changed_files(files, base)
-    changed_ranges = [(f["start"], f["end"]) for f in changed]
-    needed_parts = set()
-    pos = 0
-    for c in manifest["chunks"]:
-        cs, ce = pos, pos + c["n"]
-        pos = ce
-        if any(cs < b and ce > a for a, b in changed_ranges):
-            needed_parts.add(c["p"])
+    if manifest.get("file_chunking") == "per-file-v1":
+        needed_parts = _tree_chunked_needed_parts(manifest, files, base)
+    else:
+        # 旧版索引块可能跨文件边界，只能按整文件 SHA 判定再取相交块。
+        changed = _local_changed_files(files, base)
+        changed_ranges = [(f["start"], f["end"]) for f in changed]
+        needed_parts = set()
+        pos = 0
+        for c in manifest["chunks"]:
+            cs, ce = pos, pos + c["n"]
+            pos = ce
+            if any(cs < b and ce > a for a, b in changed_ranges):
+                needed_parts.add(c["p"])
     return sum(manifest["parts"][i]["size"] for i in needed_parts)
 
 
-def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
-    """按新版文件索引，用本地未变文件 + 缺失分片拼出一个完整目标 zip 字节。"""
-    manifest, top, files = _parse_tree_index(raw_manifest)
+def _build_zip_from_chunked_tree(manifest, top, files, base, asset_urls, progress):
+    _files_data, local_chunks = _tree_local_chunk_map(files, base)
+    needed_parts = set()
+    for c in manifest["chunks"]:
+        if (c["h"], c["n"]) not in local_chunks:
+            needed_parts.add(c["p"])
+    part_bytes = _download_parts(manifest, needed_parts, asset_urls, progress=progress)
+    chunks_by_file = _tree_chunks_by_file(manifest, files)
+    local = {}
+    for f, arr in zip(files, chunks_by_file):
+        out = bytearray()
+        for c in arr:
+            blob = local_chunks.get((c["h"], c["n"]))
+            if blob is None:
+                part = part_bytes.get(c["p"])
+                if part is None:
+                    raise BadPackage("缺少分片 %d" % c["p"])
+                off = c["o"]
+                if off + c["n"] > len(part):
+                    raise BadPackage("分片内容被截断：%s"
+                                     % manifest["parts"][c["p"]]["name"])
+                blob = part[off:off + c["n"]]
+            out += blob
+        data = bytes(out)
+        if len(data) != f["size"] or _sha256_bytes(data) != f["sha256"]:
+            raise BadPackage("按索引拼出的文件校验失败：%s" % f["path"])
+        local[f["path"]] = data
+    return _zip_tree_bytes(top, files, local)
+
+
+def _build_zip_from_legacy_tree(manifest, top, files, base, asset_urls, progress):
     local = {}
     changed = []
     for f in files:
-        p = os.path.join(base, *f["path"].split("/"))
-        data = None
-        try:
-            with open(p, "rb") as fh:
-                data = fh.read()
-        except OSError:
-            data = None
+        data = _read_local_tree_file(base, f["path"])
         if data is not None and len(data) == f["size"] \
                 and _sha256_bytes(data) == f["sha256"]:
             local[f["path"]] = data
@@ -745,17 +891,7 @@ def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
         if hit:
             needed_parts.add(c["p"])
 
-    part_bytes = {}
-    for pid in sorted(needed_parts):
-        pmeta = manifest["parts"][pid]
-        url = (asset_urls or {}).get(pmeta["name"], "")
-        if not url:
-            raise BadPackage("发行版里缺少分片 %s" % pmeta["name"])
-        data = download_raw(url, progress=progress,
-                            max_bytes=min(MAX_DOWNLOAD, pmeta["size"] + 1024 * 1024))
-        if len(data) != pmeta["size"] or _sha256_bytes(data) != pmeta["sha256"]:
-            raise BadPackage("分片校验失败：%s" % pmeta["name"])
-        part_bytes[pid] = data
+    part_bytes = _download_parts(manifest, needed_parts, asset_urls, progress=progress)
 
     for f in changed:
         out = bytearray()
@@ -775,12 +911,17 @@ def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
         if len(data) != f["size"] or _sha256_bytes(data) != f["sha256"]:
             raise BadPackage("按索引拼出的文件校验失败：%s" % f["path"])
         local[f["path"]] = data
+    return _zip_tree_bytes(top, files, local)
 
-    bio = io.BytesIO()
-    with zipfile.ZipFile(bio, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for f in files:
-            zf.writestr(top + "/" + f["path"], local[f["path"]])
-    return bio.getvalue()
+
+def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
+    """按新版文件索引，用本地未变文件 + 缺失分片拼出一个完整目标 zip 字节。"""
+    manifest, top, files = _parse_tree_index(raw_manifest)
+    if manifest.get("file_chunking") == "per-file-v1":
+        return _build_zip_from_chunked_tree(
+            manifest, top, files, base, asset_urls, progress)
+    return _build_zip_from_legacy_tree(
+        manifest, top, files, base, asset_urls, progress)
 
 
 # ======================================================================

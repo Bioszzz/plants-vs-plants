@@ -962,6 +962,7 @@ const IDX_MIN_CHUNK: usize = 4096;
 const IDX_MAX_CHUNK: usize = 32768;
 const IDX_AVG_MASK: u32 = 0x3FFF;
 const IDX_MAX_PART_SIZE: usize = 8 * 1024 * 1024;
+const IDX_DOWNLOAD_WORKERS: usize = 8;
 
 fn idx_gear(b: u8) -> u32 {
     (b as u32).wrapping_mul(0x9E37_79B1) ^ 0x85EB_CA6B
@@ -1246,18 +1247,42 @@ fn try_shell_by_index(
     let cur_exe = std::env::current_exe().unwrap_or_else(|_| root.join(SHELL_EXE_NAME));
     let old = fs::read(&cur_exe).map_err(|e| format!("读取当前 exe 失败：{}", e))?;
     let need = needed_parts(&m, &old);
+    let pids: Vec<usize> = need.into_iter().collect();
     let mut part_data = HashMap::new();
-    for pid in need {
-        let p = &m.parts[pid];
-        let url = info
-            .asset_urls
-            .get(&p.name)
-            .ok_or_else(|| format!("发行版缺少分片 {}", p.name))?;
-        let data = curl_bytes(url, IDX_MAX_PART_SIZE + 1024 * 1024)?;
-        if data.len() != p.size || sha256_hex_bytes(&data) != p.sha256 {
-            return Err(format!("分片校验失败：{}", p.name));
+    // 分片之间互相独立：固定 8 路并发，把 Gitee 单请求约 2 秒的等待藏起来。
+    for wave in pids.chunks(IDX_DOWNLOAD_WORKERS) {
+        let mut jobs: Vec<(usize, &IdxPart, &str)> = Vec::with_capacity(wave.len());
+        for &pid in wave {
+            let p = &m.parts[pid];
+            let url = info
+                .asset_urls
+                .get(&p.name)
+                .ok_or_else(|| format!("发行版缺少分片 {}", p.name))?
+                .as_str();
+            jobs.push((pid, p, url));
         }
-        part_data.insert(pid, data);
+        let results: Vec<Result<(usize, Vec<u8>), String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|&(pid, p, url)| {
+                    scope.spawn(move || -> Result<(usize, Vec<u8>), String> {
+                        let data = curl_bytes(url, IDX_MAX_PART_SIZE + 1024 * 1024)?;
+                        if data.len() != p.size || sha256_hex_bytes(&data) != p.sha256 {
+                            return Err(format!("分片校验失败：{}", p.name));
+                        }
+                        Ok((pid, data))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("分片下载线程异常".to_string())))
+                .collect()
+        });
+        for r in results {
+            let (pid, data) = r?;
+            part_data.insert(pid, data);
+        }
     }
     let exe = rebuild_from_index(&old, &m, &part_data)?;
     if exe.len() < 2 || &exe[..2] != b"MZ" {
