@@ -3,14 +3,15 @@
 //! 设计边界：
 //!   · 只读取 Gitee 的 HTTPS 地址；下载的壳包必须通过文件名、大小、SHA-256、
 //!     单文件结构与 PE 头检查，避免把 HTML 错误页或结构不对的包当更新。
-//!   · 壳更新只替换 `pvp-desktop.exe`；游戏本体由「检查本体更新」走 `src/updater.py`
-//!     的增量补丁（匹配不到才回退完整包）。
+//!   · 壳更新只替换 `pvp-desktop.exe`：优先按 `shell_manifest` 内容索引只下载缺失分片，
+//!     失败才回退完整壳 zip；游戏本体由「检查本体更新」走 `src/updater.py` 的树索引差分。
 //!   · 安装前确认 exe 就在项目根目录（发行版布局），开发时从 `desktop/target/release`
 //!     启动不会覆盖仓库目录。
 //!   · 真正替换交给一个隐藏的 PowerShell 小脚本：它等旧进程退出后再覆盖文件并重启，
 //!     不覆盖 `.userdata` / `.cache` / `.git` 等用户目录。
 use serde_json::Value;
 use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -30,7 +31,7 @@ const MAX_META_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SHELL_ZIP_BYTES: u64 = 64 * 1024 * 1024;
 const UA: &str = "pvp-desktop-updater";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DesktopUpdate {
     pub release_tag: String,
     pub shell_version: String,
@@ -43,6 +44,11 @@ pub struct DesktopUpdate {
     pub available: bool,
     /// new_shell / body_only / latest / newer_local_shell / no_release / no_manifest
     pub reason: String,
+    /// 新版 exe 内容索引（缺失时客户端回退完整壳 zip）
+    pub shell_manifest: String,
+    pub shell_exe_size: u64,
+    pub shell_exe_sha256: String,
+    pub asset_urls: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -357,6 +363,7 @@ pub fn parse_desktop_update(
             notes,
             available: false,
             reason: "no_manifest".to_string(),
+            ..Default::default()
         });
     }
     if !valid_shell_zip_name(&shell_zip_name) {
@@ -380,13 +387,52 @@ pub fn parse_desktop_update(
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     let shell_zip_size = if asset_size > 0 { asset_size } else { meta_size };
+    let mut asset_urls = HashMap::new();
+    for a in assets {
+        let Some(name) = a.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(u) = a.get("browser_download_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if is_gitee_url(u) && !u.contains("/archive/") {
+            asset_urls.insert(name.to_string(), u.to_string());
+        }
+    }
+    let mut shell_manifest = meta
+        .get("shell_manifest")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let shell_exe_size = meta
+        .get("shell_exe_size")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let shell_exe_sha256 = meta
+        .get("shell_exe_sha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if shell_manifest.is_empty()
+        || !shell_manifest.starts_with("plant-vs-plant-shell-")
+        || !shell_manifest.ends_with(".manifest.json")
+        || shell_exe_size == 0
+        || shell_exe_size as usize > 64 * 1024 * 1024
+        || shell_exe_sha256.len() != 64
+        || !shell_exe_sha256.chars().all(|c| c.is_ascii_hexdigit())
+        || !asset_urls.contains_key(&shell_manifest)
+    {
+        shell_manifest.clear();
+    }
 
     let shell_cmp = cmp_version(&remote_shell, shell_ver);
     let game_cmp = cmp_version(&remote_game, game_ver);
     let (available, reason) = if shell_cmp == Ordering::Greater {
         (true, "new_shell".to_string())
     } else if shell_cmp == Ordering::Equal && game_cmp == Ordering::Greater {
-        // 壳没变、只是游戏本体更新：不重复下载壳；交给「检查本体更新」走增量补丁。
+        // 壳没变、只是游戏本体更新：不重复下载壳；交给「检查本体更新」走内容索引差分。
         (false, "body_only".to_string())
     } else if shell_cmp == Ordering::Less {
         (false, "newer_local_shell".to_string())
@@ -405,6 +451,10 @@ pub fn parse_desktop_update(
         notes,
         available,
         reason,
+        shell_manifest,
+        shell_exe_size,
+        shell_exe_sha256,
+        asset_urls,
     })
 }
 
@@ -478,6 +528,7 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
             notes: String::new(),
             available: false,
             reason: "no_release".to_string(),
+            ..Default::default()
         });
     };
     let mut release = selected.clone();
@@ -523,6 +574,7 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
             notes: String::new(),
             available: false,
             reason: "no_manifest".to_string(),
+            ..Default::default()
         });
     };
     let meta = curl_json(&meta_url)?;
@@ -544,6 +596,17 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
     let _ = fs::remove_file(&part_path);
     if stage_root.exists() {
         fs::remove_dir_all(&stage_root).map_err(|e| format!("清理旧更新缓存失败：{}", e))?;
+    }
+    // 优先按 exe 内容索引差分：复用本机已有块，只下载缺失分片；失败再回退完整壳 zip。
+    if !info.shell_manifest.is_empty() {
+        if let Ok(stage) = try_shell_by_index(root, info, &stage_root) {
+            return Ok(DownloadedUpdate {
+                stage_content: stage,
+            });
+        }
+        if stage_root.exists() {
+            let _ = fs::remove_dir_all(&stage_root);
+        }
     }
 
     let mut cmd = Command::new("curl.exe");
@@ -830,11 +893,323 @@ impl Sha256 {
     }
 }
 
-#[cfg(test)]
 pub fn sha256_hex_bytes(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
     h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+// ------------------------------------------------------------------ 内容索引（exe 分块差分）
+
+const IDX_MIN_CHUNK: usize = 4096;
+const IDX_MAX_CHUNK: usize = 32768;
+const IDX_AVG_MASK: u32 = 0x3FFF;
+const IDX_MAX_PART_SIZE: usize = 8 * 1024 * 1024;
+
+fn idx_gear(b: u8) -> u32 {
+    (b as u32).wrapping_mul(0x9E37_79B1) ^ 0x85EB_CA6B
+}
+
+fn cdc_chunks(data: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut h: u32 = 0;
+    let mut start = 0usize;
+    for (i, &b) in data.iter().enumerate() {
+        h = h.wrapping_shl(1).wrapping_add(idx_gear(b));
+        let n = i - start + 1;
+        if n >= IDX_MAX_CHUNK || (n >= IDX_MIN_CHUNK && (h & IDX_AVG_MASK) == 0) {
+            out.push((start, n));
+            start = i + 1;
+        }
+    }
+    if start < data.len() {
+        out.push((start, data.len() - start));
+    }
+    out
+}
+
+fn local_chunk_map(data: &[u8]) -> HashMap<String, (usize, usize)> {
+    let mut out = HashMap::new();
+    for (off, len) in cdc_chunks(data) {
+        let hash = sha256_hex_bytes(&data[off..off + len]);
+        out.entry(hash).or_insert((off, len));
+    }
+    out
+}
+
+#[derive(Clone)]
+struct IdxPart {
+    name: String,
+    size: usize,
+    sha256: String,
+}
+
+#[derive(Clone)]
+struct IdxChunk {
+    hash: String,
+    len: usize,
+    part: usize,
+    off: usize,
+}
+
+struct IdxManifest {
+    size: usize,
+    sha256: String,
+    parts: Vec<IdxPart>,
+    chunks: Vec<IdxChunk>,
+}
+
+fn valid_sha(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn parse_index_manifest(v: &Value) -> Result<IdxManifest, String> {
+    let obj = v.as_object().ok_or_else(|| "manifest 不是对象".to_string())?;
+    if obj.get("schema").and_then(|x| x.as_u64()) != Some(1) {
+        return Err("manifest schema 不支持".to_string());
+    }
+    if obj.get("algorithm").and_then(|x| x.as_str()) != Some("gear-cdc-v1") {
+        return Err("manifest 算法不支持".to_string());
+    }
+    if obj.get("min").and_then(|x| x.as_u64()) != Some(IDX_MIN_CHUNK as u64)
+        || obj.get("avg_mask").and_then(|x| x.as_u64()) != Some(IDX_AVG_MASK as u64)
+        || obj.get("max").and_then(|x| x.as_u64()) != Some(IDX_MAX_CHUNK as u64)
+    {
+        return Err("manifest 分块参数不匹配".to_string());
+    }
+    let size = obj
+        .get("size")
+        .and_then(|x| x.as_u64())
+        .ok_or_else(|| "manifest size 不合法".to_string())? as usize;
+    if size == 0 || size > 64 * 1024 * 1024 {
+        return Err("manifest 目标大小不合法".to_string());
+    }
+    let sha256 = obj
+        .get("sha256")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !valid_sha(&sha256) {
+        return Err("manifest sha256 不合法".to_string());
+    }
+    let parts_v = obj
+        .get("parts")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| "manifest parts 缺失".to_string())?;
+    if parts_v.is_empty() || parts_v.len() > 4096 {
+        return Err("manifest parts 数量不合法".to_string());
+    }
+    let mut parts = Vec::with_capacity(parts_v.len());
+    for p in parts_v {
+        let name = p
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty()
+            || name.len() > 120
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+        {
+            return Err("manifest 分片名不合法".to_string());
+        }
+        let ps = p
+            .get("size")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "manifest 分片大小不合法".to_string())? as usize;
+        if ps == 0 || ps > IDX_MAX_PART_SIZE {
+            return Err("manifest 分片大小不合法".to_string());
+        }
+        let psha = p
+            .get("sha256")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !valid_sha(&psha) {
+            return Err("manifest 分片哈希不合法".to_string());
+        }
+        parts.push(IdxPart {
+            name,
+            size: ps,
+            sha256: psha,
+        });
+    }
+    let chunks_v = obj
+        .get("chunks")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| "manifest chunks 缺失".to_string())?;
+    if chunks_v.is_empty() || chunks_v.len() > 200000 {
+        return Err("manifest chunks 数量不合法".to_string());
+    }
+    let mut chunks = Vec::with_capacity(chunks_v.len());
+    let mut total = 0usize;
+    for c in chunks_v {
+        let hash = c
+            .get("h")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !valid_sha(&hash) {
+            return Err("manifest 块哈希不合法".to_string());
+        }
+        let len = c
+            .get("n")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "manifest 块长度不合法".to_string())? as usize;
+        if len == 0 || len > IDX_MAX_CHUNK {
+            return Err("manifest 块长度不合法".to_string());
+        }
+        let pid = c
+            .get("p")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "manifest 块分片号不合法".to_string())? as usize;
+        if pid >= parts.len() {
+            return Err("manifest 块分片号越界".to_string());
+        }
+        let off = c
+            .get("o")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "manifest 块偏移不合法".to_string())? as usize;
+        if off + len > parts[pid].size {
+            return Err("manifest 块偏移越界".to_string());
+        }
+        total = total
+            .checked_add(len)
+            .ok_or_else(|| "manifest 总大小溢出".to_string())?;
+        chunks.push(IdxChunk {
+            hash,
+            len,
+            part: pid,
+            off,
+        });
+    }
+    if total != size {
+        return Err("manifest 块总大小不一致".to_string());
+    }
+    Ok(IdxManifest {
+        size,
+        sha256,
+        parts,
+        chunks,
+    })
+}
+
+fn needed_parts(m: &IdxManifest, old: &[u8]) -> BTreeSet<usize> {
+    let local = local_chunk_map(old);
+    let mut need = BTreeSet::new();
+    for c in &m.chunks {
+        match local.get(&c.hash) {
+            Some((_, ln)) if *ln == c.len => {}
+            _ => {
+                need.insert(c.part);
+            }
+        }
+    }
+    need
+}
+
+fn rebuild_from_index(
+    old: &[u8],
+    m: &IdxManifest,
+    part_data: &HashMap<usize, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    let local = local_chunk_map(old);
+    let mut out = Vec::with_capacity(m.size);
+    for c in &m.chunks {
+        if let Some((off, ln)) = local.get(&c.hash) {
+            if *ln == c.len {
+                out.extend_from_slice(&old[*off..*off + *ln]);
+                continue;
+            }
+        }
+        let part = part_data
+            .get(&c.part)
+            .ok_or_else(|| format!("缺少分片 {}", c.part))?;
+        if c.off + c.len > part.len() {
+            return Err("分片内容被截断".to_string());
+        }
+        out.extend_from_slice(&part[c.off..c.off + c.len]);
+    }
+    if out.len() != m.size || !sha256_hex_bytes(&out).eq_ignore_ascii_case(&m.sha256) {
+        return Err("按索引合成的 exe 校验失败".to_string());
+    }
+    Ok(out)
+}
+
+fn curl_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if !is_gitee_url(url) {
+        return Err("更新地址不安全（只允许 https://gitee.com）".to_string());
+    }
+    let out = curl_output(&[
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "120",
+        "-A",
+        UA,
+        url,
+    ])?;
+    if !out.status.success() {
+        let tail = curl_stderr_tail(&out);
+        return Err(if tail.is_empty() {
+            format!("请求失败（curl 退出码 {:?}）", out.status.code())
+        } else {
+            format!("请求失败：{}", tail)
+        });
+    }
+    if out.stdout.len() > max_bytes {
+        return Err("下载内容过大".to_string());
+    }
+    Ok(out.stdout)
+}
+
+fn try_shell_by_index(
+    root: &Path,
+    info: &DesktopUpdate,
+    stage_root: &Path,
+) -> Result<PathBuf, String> {
+    if info.shell_manifest.is_empty() {
+        return Err("没有内容索引".to_string());
+    }
+    let murl = info
+        .asset_urls
+        .get(&info.shell_manifest)
+        .ok_or_else(|| "发行版缺少壳索引".to_string())?;
+    let mdata = curl_bytes(murl, 2 * 1024 * 1024)?;
+    let raw: Value =
+        serde_json::from_slice(&mdata).map_err(|e| format!("壳索引不是合法 JSON：{}", e))?;
+    let m = parse_index_manifest(&raw)?;
+    if m.size as u64 != info.shell_exe_size
+        || (!info.shell_exe_sha256.is_empty() && m.sha256 != info.shell_exe_sha256)
+    {
+        return Err("壳索引与 desktop.json 的目标不一致".to_string());
+    }
+    let cur_exe = std::env::current_exe().unwrap_or_else(|_| root.join(SHELL_EXE_NAME));
+    let old = fs::read(&cur_exe).map_err(|e| format!("读取当前 exe 失败：{}", e))?;
+    let need = needed_parts(&m, &old);
+    let mut part_data = HashMap::new();
+    for pid in need {
+        let p = &m.parts[pid];
+        let url = info
+            .asset_urls
+            .get(&p.name)
+            .ok_or_else(|| format!("发行版缺少分片 {}", p.name))?;
+        let data = curl_bytes(url, IDX_MAX_PART_SIZE + 1024 * 1024)?;
+        if data.len() != p.size || sha256_hex_bytes(&data) != p.sha256 {
+            return Err(format!("分片校验失败：{}", p.name));
+        }
+        part_data.insert(pid, data);
+    }
+    let exe = rebuild_from_index(&old, &m, &part_data)?;
+    if exe.len() < 2 || &exe[..2] != b"MZ" {
+        return Err("按索引合成的新 exe 不是有效 Windows 程序".to_string());
+    }
+    fs::create_dir_all(stage_root).map_err(|e| format!("创建暂存目录失败：{}", e))?;
+    fs::write(stage_root.join(SHELL_EXE_NAME), &exe)
+        .map_err(|e| format!("写入新壳 exe 失败：{}", e))?;
+    Ok(stage_root.to_path_buf())
 }
 
 fn sha256_hex_file(path: &Path) -> Result<String, String> {
@@ -1395,7 +1770,7 @@ mod tests {
         assert!(!newer_local.available);
         assert_eq!(newer_local.reason, "newer_local_shell");
 
-        // 壳没变但游戏版本更高：壳更新不再提示整包，交给本体更新走增量补丁
+        // 壳没变但游戏版本更高：壳更新不再提示整包，交给本体更新走内容索引差分
         let mut meta_game = meta.clone();
         meta_game["game_version"] = json!("v0.87");
         let g = parse_desktop_update(&release, &meta_game, "0.1.1", "v0.86").unwrap();
@@ -1427,6 +1802,57 @@ mod tests {
         assert!(parse_desktop_update(&release, &bad_zip, "0.1.0", "v0.86").is_err());
         let bad_sha = json!({"shell_version": "0.1.1", "shell_zip": "plant-vs-plant-shell-0.1.1.zip", "shell_sha256": "zz"});
         assert!(parse_desktop_update(&release, &bad_sha, "0.1.0", "v0.86").is_err());
+    }
+
+    #[test]
+    fn cdc_matches_python_vector() {
+        let data: Vec<u8> = (0..100000).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+        let got = cdc_chunks(&data);
+        assert_eq!(
+            got,
+            vec![(0, 32768), (32768, 32768), (65536, 32768), (98304, 1696)]
+        );
+    }
+
+    #[test]
+    fn index_rebuild_reuses_local_and_fetches_missing_part() {
+        let old: Vec<u8> = (0..100000).map(|i| ((i * 13 + 7) % 256) as u8).collect();
+        let mut new = old.clone();
+        for b in &mut new[100..200] {
+            *b ^= 0x5A;
+        }
+        let parts_blob = new.clone();
+        let mut parts = Vec::new();
+        parts.push(IdxPart {
+            name: "p.part000.bin".to_string(),
+            size: parts_blob.len(),
+            sha256: sha256_hex_bytes(&parts_blob),
+        });
+        let mut chunks = Vec::new();
+        for (off, len) in cdc_chunks(&new) {
+            chunks.push(IdxChunk {
+                hash: sha256_hex_bytes(&new[off..off + len]),
+                len,
+                part: 0,
+                off,
+            });
+        }
+        let m = IdxManifest {
+            size: new.len(),
+            sha256: sha256_hex_bytes(&new),
+            parts,
+            chunks,
+        };
+        let need = needed_parts(&m, &old);
+        assert!(need.contains(&0));
+        let mut pdata = HashMap::new();
+        pdata.insert(0usize, parts_blob);
+        let rebuilt = rebuild_from_index(&old, &m, &pdata).unwrap();
+        assert_eq!(rebuilt, new);
+
+        // 旧文件已含全部新块时不需要任何分片
+        let same_need = needed_parts(&m, &new);
+        assert!(same_need.is_empty());
     }
 
     /// 手动联网验收入口：`cargo test --release live_check_and_stage -- --ignored --nocapture`

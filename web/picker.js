@@ -129,27 +129,6 @@
     return cleanDeck(deck).filter(function (n) { return n !== name; });
   }
 
-  function moveDeck(deck, idx, delta) {
-    var out = cleanDeck(deck);
-    var j = idx + delta;
-    if (idx < 0 || idx >= out.length || j < 0 || j >= out.length) return out;
-    var tmp = out[idx];
-    out[idx] = out[j];
-    out[j] = tmp;
-    return out;
-  }
-
-  function moveDeckTo(deck, from, to) {
-    var out = cleanDeck(deck);
-    if (from < 0 || from >= out.length) return out;
-    if (to < 0) to = 0;
-    if (to >= out.length) to = out.length - 1;
-    if (from === to) return out;
-    var item = out.splice(from, 1)[0];
-    out.splice(to, 0, item);
-    return out;
-  }
-
   var api = {
     parse: parse,
     useCount: useCount,
@@ -158,9 +137,7 @@
     plan: plan,
     bumpUse: bumpUse,
     addDeck: addDeck,
-    removeDeck: removeDeck,
-    moveDeck: moveDeck,
-    moveDeckTo: moveDeckTo
+    removeDeck: removeDeck
   };
 
   root.Picker = api;

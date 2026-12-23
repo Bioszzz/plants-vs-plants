@@ -263,7 +263,10 @@
         grid.addEventListener('click', function (e) {
           var b = e.target && e.target.closest ? e.target.closest('button[data-cmd]') : null;
           if (!b) return;
-          ipc(b.getAttribute('data-cmd'));
+          var cmd = b.getAttribute('data-cmd') || '';
+          if (cmd.indexOf('svc:stop:') === 0 &&
+              !window.confirm('确定停止这个实例吗？对局中的连接会断开。')) return;
+          ipc(cmd);
         });
       }
       draw();

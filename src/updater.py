@@ -51,6 +51,13 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+try:
+    import chunkdiff
+except ImportError:
+    if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import chunkdiff
+
 _CODE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 1.0 统一布局：updater.py 在 <项目根>/src/，项目根是上一级。
 BASE_DIR = os.path.dirname(_CODE_DIR)
@@ -418,6 +425,40 @@ def _pick_patches(assets, tag):
     return out
 
 
+def _pick_index(assets, tag):
+    """挑出这个发行版的内容索引 manifest（新版方案）。
+
+    命名 `plant-vs-plant-<tag>.manifest.json`；兼容 tag 带不带 v。
+    """
+    if not tag:
+        return None
+    want = "plant-vs-plant-%s.manifest.json" % tag
+    want2 = want.replace("-v", "-", 1) if tag.startswith("v") else "plant-vs-plant-v%s.manifest.json" % tag
+    for a in (assets or []):
+        if not isinstance(a, dict):
+            continue
+        name = (a.get("name") or "").strip()
+        url = (a.get("browser_download_url") or "").strip()
+        if name.lower() not in (want.lower(), want2.lower()):
+            continue
+        if not url or "/archive/" in url or not _url_ok(url):
+            continue
+        return {"name": name, "url": url}
+    return None
+
+
+def _pick_asset_urls(assets):
+    out = {}
+    for a in (assets or []):
+        if not isinstance(a, dict):
+            continue
+        name = (a.get("name") or "").strip()
+        url = (a.get("browser_download_url") or "").strip()
+        if name and url and "/archive/" not in url and _url_ok(url):
+            out[name] = url
+    return out
+
+
 def fetch_latest(timeout=15, current=None, pref=None, base=None):
     """按当前版本与用户选择的更新通道，返回可用的最高发行版信息。
 
@@ -440,7 +481,7 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
         pref = read_channel_pref(base)
     ch = effective_channel(cur, pref)
     out = {"tag": "", "notes": "", "asset_url": "", "asset_size": 0,
-           "patches": [], "channel": ch, "err": ""}
+           "patches": [], "index": None, "asset_urls": {}, "channel": ch, "err": ""}
     if not ch:
         out["err"] = "读不到有效的 VERSION，无法判断更新通道"
         return out
@@ -496,6 +537,8 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
     except (TypeError, ValueError):
         out["asset_size"] = 0
     out["patches"] = _pick_patches(chosen.get("assets"), tag)
+    out["index"] = _pick_index(chosen.get("assets"), tag)
+    out["asset_urls"] = _pick_asset_urls(chosen.get("assets"))
     return out
 
 
@@ -549,6 +592,144 @@ def download(url, timeout=60, progress=None, expect_size=0):
     if not data.lstrip()[:2] == b"PK":
         raise ValueError("下载到的不是 zip（可能是错误页）")
     return data
+
+
+def download_raw(url, timeout=60, progress=None, max_bytes=MAX_DOWNLOAD):
+    """下载任意 Gitee 附件（索引/分片），不做 zip 头检查。"""
+    if not _url_ok(url):
+        raise ValueError("更新包地址不安全（只允许 https://gitee.com）")
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    buf = io.BytesIO()
+    with _open_url(req, timeout) as resp:
+        total = 0
+        try:
+            total = int(resp.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if total > max_bytes:
+            raise ValueError("下载内容太大（%d 字节，上限 %d）" % (total, max_bytes))
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            buf.write(chunk)
+            if buf.tell() > max_bytes:
+                raise ValueError("下载内容太大（超过 %d 字节）" % max_bytes)
+            if progress:
+                progress(buf.tell(), total)
+    data = buf.getvalue()
+    if not data:
+        raise ValueError("下载到的内容是空的")
+    return data
+
+
+def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
+    """按新版文件索引，用本地未变文件 + 缺失分片拼出一个完整目标 zip 字节。"""
+    try:
+        manifest = chunkdiff.validate_manifest(raw_manifest)
+    except ValueError as exc:
+        raise BadPackage("内容索引不合法：%s" % exc)
+    if manifest.get("kind") != "tree-index-v1":
+        raise BadPackage("内容索引 kind 不支持：%r" % (manifest.get("kind"),))
+    top = manifest.get("top")
+    if not isinstance(top, str) or not re.match(r"^[A-Za-z0-9_.-]{1,80}$", top) \
+            or top in (".", ".."):
+        raise BadPackage("内容索引 top 不合法：%r" % (top,))
+    files_raw = manifest.get("files")
+    if not isinstance(files_raw, list) or not files_raw:
+        raise BadPackage("内容索引缺少 files")
+    files = []
+    seen = set()
+    cursor = 0
+    for i, f in enumerate(files_raw):
+        if not isinstance(f, dict):
+            raise BadPackage("内容索引 files[%d] 不是对象" % i)
+        path = _safe_rel(f.get("path"), "files[%d].path" % i)
+        if path in seen:
+            raise BadPackage("内容索引 files 有重复路径：%s" % path)
+        seen.add(path)
+        fs = f.get("size")
+        fh = f.get("sha256")
+        st, en = f.get("start"), f.get("end")
+        if isinstance(fs, bool) or not isinstance(fs, int) or fs < 0:
+            raise BadPackage("内容索引文件大小不合法：%s" % path)
+        if not isinstance(fh, str) or not _SHA256_RE.match(fh.lower()):
+            raise BadPackage("内容索引文件哈希不合法：%s" % path)
+        if isinstance(st, bool) or isinstance(en, bool) \
+                or not isinstance(st, int) or not isinstance(en, int):
+            raise BadPackage("内容索引文件范围不合法：%s" % path)
+        if st != cursor or en - st != fs:
+            raise BadPackage("内容索引文件范围不连续：%s" % path)
+        cursor = en
+        files.append({"path": path, "size": fs, "sha256": fh.lower(),
+                      "start": st, "end": en})
+    if cursor != manifest["size"]:
+        raise BadPackage("内容索引文件总大小与流大小不一致")
+
+    local = {}
+    changed = []
+    for f in files:
+        p = os.path.join(base, *f["path"].split("/"))
+        data = None
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            data = None
+        if data is not None and len(data) == f["size"] \
+                and _sha256_bytes(data) == f["sha256"]:
+            local[f["path"]] = data
+        else:
+            changed.append(f)
+
+    changed_ranges = [(f["start"], f["end"]) for f in changed]
+    chunk_meta = []
+    pos = 0
+    needed_parts = set()
+    for c in manifest["chunks"]:
+        cs, ce = pos, pos + c["n"]
+        pos = ce
+        hit = any(cs < b and ce > a for a, b in changed_ranges)
+        chunk_meta.append((cs, ce, c, hit))
+        if hit:
+            needed_parts.add(c["p"])
+
+    part_bytes = {}
+    for pid in sorted(needed_parts):
+        pmeta = manifest["parts"][pid]
+        url = (asset_urls or {}).get(pmeta["name"], "")
+        if not url:
+            raise BadPackage("发行版里缺少分片 %s" % pmeta["name"])
+        data = download_raw(url, progress=progress,
+                            max_bytes=min(MAX_DOWNLOAD, pmeta["size"] + 1024 * 1024))
+        if len(data) != pmeta["size"] or _sha256_bytes(data) != pmeta["sha256"]:
+            raise BadPackage("分片校验失败：%s" % pmeta["name"])
+        part_bytes[pid] = data
+
+    for f in changed:
+        out = bytearray()
+        for cs, ce, c, hit in chunk_meta:
+            if not hit:
+                continue
+            if ce <= f["start"] or cs >= f["end"]:
+                continue
+            lo = max(cs, f["start"])
+            hi = min(ce, f["end"])
+            part = part_bytes.get(c["p"])
+            if part is None:
+                raise BadPackage("缺少分片 %d" % c["p"])
+            off = c["o"] + (lo - cs)
+            out += part[off:off + (hi - lo)]
+        data = bytes(out)
+        if len(data) != f["size"] or _sha256_bytes(data) != f["sha256"]:
+            raise BadPackage("按索引拼出的文件校验失败：%s" % f["path"])
+        local[f["path"]] = data
+
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for f in files:
+            zf.writestr(top + "/" + f["path"], local[f["path"]])
+    return bio.getvalue()
 
 
 # ======================================================================
@@ -1427,7 +1608,7 @@ def dry_run(binary, tag, base=None):
 
 
 def install_update(info, base=None, cur="", progress=None, dry=False):
-    """按 fetch_latest() 结果安装：优先匹配当前版本的增量补丁，失败自动回退完整包。
+    """按 fetch_latest() 结果安装：优先内容索引，失败回退完整包（兼容旧发行版补丁）。
 
     返回 install() 的结果（附 via / fallback / patch_err）；dry=True 时只校验，
     返回 dict(dry=True, via, fallback, patch_err, bytes)。
@@ -1435,8 +1616,27 @@ def install_update(info, base=None, cur="", progress=None, dry=False):
     base = base or BASE_DIR
     cur = cur or read_version(base)
     tag = (info.get("tag") or "").strip()
+    index_err = ""
+    idx = info.get("index")
+    if idx:
+        try:
+            raw = json.loads(download_raw(idx["url"]).decode("utf-8"))
+            binary = build_zip_from_index(raw, base, info.get("asset_urls") or {},
+                                          progress=progress)
+            if dry:
+                dry_run(binary, tag, base=base)
+                return {"dry": True, "via": "index", "fallback": False,
+                        "patch_err": "", "bytes": len(binary)}
+            res = install(binary, base=base, expect_ver=tag, old_ver=cur)
+            res["via"] = "index"
+            res["fallback"] = False
+            res["patch_err"] = ""
+            return res
+        except Exception as exc:                       # noqa: BLE001
+            index_err = "%s: %s" % (type(exc).__name__, exc)
+
     patch = patch_for(info, cur)
-    patch_err = ""
+    patch_err = index_err
     if patch:
         try:
             binary = download(patch["url"], progress=progress,
@@ -1454,7 +1654,7 @@ def install_update(info, base=None, cur="", progress=None, dry=False):
             patch_err = "%s: %s" % (type(exc).__name__, exc)
 
     if not info.get("asset_url"):
-        raise BadPackage("这个发行版没有附带完整 zip，且没有可用增量补丁")
+        raise BadPackage("这个发行版没有附带完整 zip，且没有可用内容索引")
     binary = download(info["asset_url"], progress=progress,
                       expect_size=info.get("asset_size") or 0)
     if dry:
@@ -1519,24 +1719,30 @@ def main(argv=None):
             return 3
 
     try:
-        src = patch_for(info, cur)
+        src = None
+        if info.get("index"):
+            src = {"url": info["index"]["url"], "label": "内容索引"}
+        else:
+            p = patch_for(info, cur)
+            if p:
+                src = {"url": p["url"], "label": "增量补丁"}
         print("\n下载 %s（%s）…" % (
             src["url"] if src else info["asset_url"],
-            "增量补丁" if src else "完整包"))
+            src["label"] if src else "完整包"))
         r = install_update(info, cur=cur, progress=_progress, dry=dry)
         print("\n  下载/校验/安装完成")
         if dry:
             # 只校验，不覆盖；临时目录独立，别碰并发 install 的暂存目录
             if r.get("fallback"):
-                print("  （增量补丁不可用，已改用完整包：%s）" % r["patch_err"])
+                print("  （内容索引/增量补丁不可用，已改用完整包：%s）" % r["patch_err"])
             print("校验通过（%s；--dry-run：没有覆盖任何文件）。"
-                  % ("增量补丁" if r.get("via") == "patch" else "完整包"))
+                  % {"index": "内容索引", "patch": "增量补丁"}.get(r.get("via"), "完整包"))
             return 0
 
         if r.get("fallback"):
-            print("  （增量补丁不可用，已回退完整包：%s）" % r["patch_err"])
+            print("  （内容索引/增量补丁不可用，已回退完整包：%s）" % r["patch_err"])
         print("  本次方式：%s"
-              % ("增量补丁" if r.get("via") == "patch" else "完整包"))
+              % {"index": "内容索引", "patch": "增量补丁"}.get(r.get("via"), "完整包"))
         print("  覆盖 %d 个文件（备份 %d 个 → %s）"
               % (r["files"], r["backup_files"], r["backup"]))
         print("\n已更新到 %s。" % info["tag"])

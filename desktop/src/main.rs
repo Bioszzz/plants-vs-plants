@@ -696,7 +696,7 @@ struct App {
     update_err: String,
     update_info: Option<update::DesktopUpdate>,
     update_downloaded: Option<update::DownloadedUpdate>,
-    /// 游戏本体更新（复用 Python 更新器：优先增量补丁）
+    /// 游戏本体更新（复用 Python 更新器：内容索引差分优先）
     body_state: BodyUiState,
     body_err: String,
     body_info: Option<update::BodyUpdateInfo>,
@@ -1059,7 +1059,7 @@ impl App {
                                     String::new()
                                 };
                                 detail = format!(
-                                    "优先使用增量补丁，匹配不到才回退完整包{}。",
+                                    "优先使用内容索引差分，失败才回退完整包{}。",
                                     sz
                                 );
                                 primary = Some(("update", "立即更新"));
@@ -1086,13 +1086,17 @@ impl App {
                         kind = "ok";
                         if let Some(r) = self.body_done.as_ref() {
                             version_text = format!("游戏 {} → {}", r.from, r.to);
-                            let via = if r.via == "patch" { "增量补丁" } else { "完整包" };
+                            let via = match r.via.as_str() {
+                                "index" => "内容索引",
+                                "patch" => "增量补丁",
+                                _ => "完整包",
+                            };
                             let fb = if r.fallback {
                                 if r.patch_err.is_empty() {
-                                    "（增量补丁不可用，已回退完整包）".to_string()
+                                    "（内容索引/补丁不可用，已回退完整包）".to_string()
                                 } else {
                                     let pe: String = r.patch_err.chars().take(90).collect();
-                                    format!("（增量补丁不可用，已回退完整包：{}）", pe)
+                                    format!("（内容索引/补丁不可用，已回退完整包：{}）", pe)
                                 }
                             } else {
                                 String::new()

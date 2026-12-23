@@ -1101,15 +1101,22 @@ function renderDeckEditor() {
   let o = loadPicker();
   const byName = {};
   catalog.forEach(p => { byName[p.name] = p; });
-  let deck = o.deck.filter(n => byName[n]);
-  if (deck.length !== o.deck.length) {
-    // 牌池删改后卡组里可能残留旧名字：进设置页时顺手清掉，免得拖动列表里还挂着死项
-    optSet(PICKER_NS, { deck: deck });
-    o = loadPicker();
+  // 牌池还没加载完时绝不按空目录裁剪，否则已保存卡组会被当成旧名字清空并写回
+  const catalogReady = catalog.length > 0;
+  let deck = o.deck.slice();
+  if (catalogReady) {
+    deck = o.deck.filter(n => byName[n]);
+    if (deck.length !== o.deck.length) {
+      // 牌池删改后卡组里可能残留旧名字：进设置页时顺手清掉，免得拖动列表里还挂着死项
+      optSet(PICKER_NS, { deck: deck });
+      o = loadPicker();
+    }
   }
-  $('deck-count').textContent = deck.length
-    ? ('已选 ' + deck.length + ' / ' + catalog.length + ' 株')
-    : '还没加入植物';
+  $('deck-count').textContent = !catalogReady
+    ? (deck.length ? ('已选 ' + deck.length + ' 株 · 牌池加载中…') : '牌池加载中…')
+    : (deck.length
+      ? ('已选 ' + deck.length + ' / ' + catalog.length + ' 株')
+      : '还没加入植物');
   const undoBtn = $('deck-undo');
   if (undoBtn) {
     undoBtn.disabled = !DECK_HISTORY.length;
@@ -1118,13 +1125,13 @@ function renderDeckEditor() {
       : '没有可撤销的操作';
   }
   const addAllBtn = $('deck-add-all');
-  if (addAllBtn) addAllBtn.disabled = !!catalog.length && deck.length >= catalog.length;
+  if (addAllBtn) addAllBtn.disabled = !catalogReady || deck.length >= catalog.length;
 
   let rows = '';
   deck.forEach((n, i) => {
     const p = byName[n];
     const used = Picker.useCount(o.use, n);
-    const meta = [costText(p), usageText(used)].filter(Boolean).join(' · ');
+    const meta = [p ? costText(p) : '牌池加载中…', usageText(used)].filter(Boolean).join(' · ');
     rows += '<div class="deck-row" data-name="' + esc(n) + '">' +
       '<span class="deck-grip" title="拖动排序" aria-label="拖动排序 ' + esc(n) + '">⋮⋮</span>' +
       '<span class="deck-idx">' + (i + 1) + '</span>' +
@@ -1157,7 +1164,8 @@ function renderDeckEditor() {
   });
   if (!items) {
     items = '<div class="hint">' +
-      (catalog.length && deck.length === catalog.length ? '全部植物都在卡组里了。' : '没有匹配的植物。') +
+      (!catalogReady ? '牌池加载中…'
+        : (deck.length === catalog.length ? '全部植物都在卡组里了。' : '没有匹配的植物。')) +
       '</div>';
   }
   boxPool.innerHTML = items;

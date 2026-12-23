@@ -248,7 +248,11 @@ def save_options(namespace, patch):
         cur = data.get(namespace, {})
         if not isinstance(cur, dict):
             cur = {}
-        cur.update(patch or {})
+        if patch is None:
+            patch = {}
+        elif not isinstance(patch, dict):
+            return False
+        cur.update(patch)
         data[namespace] = cur
         fd = tmp = None
         try:

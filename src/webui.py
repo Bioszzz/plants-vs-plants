@@ -1277,7 +1277,10 @@ class Handler(BaseHTTPRequestHandler):
             ns = body.get("ns")
             if not isinstance(ns, str) or not ns:
                 return self._json({"ok": False, "err": "缺少 ns"})
-            ok = paths.save_options(ns, body.get("data"))
+            data = body.get("data")
+            if not isinstance(data, dict):
+                return self._json({"ok": False, "err": "data 必须是对象"})
+            ok = paths.save_options(ns, data)
             return self._json({"ok": ok,
                                "err": None if ok else "写 .cache/options.json 失败"})
 

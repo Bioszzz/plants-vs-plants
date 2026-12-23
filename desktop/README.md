@@ -106,8 +106,8 @@
   从旧版 0.1.5-test.1 升级时无此标记，则回退检查 5 分钟内、比当前 exe 新的 `.cache/desktop-update.log`。
 - 桌面壳更新只下载并替换 `pvp-desktop.exe`（桌面 UI 的 `settings.html` / `home.html` / `shell.js` / `theme.css`
   都已 `include_str!` 编进 exe），不会再重复下载游戏本体。
-- 游戏本体更新复用 `src/updater.py`：优先下载当前版本匹配的 `.patch` 增量补丁，补丁基线不符/校验失败才回退完整 zip；
-  安装后需重启正在运行的服务 / 刷新页面生效。
+- 游戏本体更新复用 `src/updater.py`：优先下载本版 `tree-index-v1` 内容索引，只取缺失分片并重建新版文件，
+  索引/校验失败才回退完整 zip；安装后需重启正在运行的服务 / 刷新页面生效。
   壳内嵌 Python 引导脚本动态加载本地 `src/updater.py`：新版走 payload 函数，旧版发行包（如 v1.0.0-test.1）
   没有 `--json-*` 入口时回退 `plan()` / `fetch_latest()+install_update()`，避免进入交互模式退出 3。
 - 更新源是 Gitee 仓库 `Bioszzz/plants-vs-plants` 的 Release 列表（和游戏本体更新同一个仓库）。
@@ -120,9 +120,11 @@
 - Release 里额外挂一个 `desktop.json`（由 `tools/make_release.py --desktop` 在打桌面包时一起生成并上传）：
   `schema`、`release_tag`、`shell_version`（读 `desktop/Cargo.toml`）、`game_version`、
   `zip` / `zip_size` / `sha256`（完整桌面版 zip，供手动下载或旧版壳使用）、
-  `shell_zip` / `shell_size` / `shell_sha256`（只含 `pvp-desktop.exe` 的壳更新包）、`notes`。
-  新桌面壳只用 `shell_*` 字段；仅当壳版本更高时提示壳更新，壳相同而游戏版本更高时不重复下壳，
-  而是提示用「检查本体更新」走增量补丁。旧清单没有 `shell_*` 字段时返回 `reason=no_manifest`，不报错。
+  `shell_zip` / `shell_size` / `shell_sha256`（完整壳 zip，兜底用）、
+  `shell_exe_size` / `shell_exe_sha256` / `shell_manifest`（exe 内容索引清单与分片，优先走差分）、`notes`。
+  新桌面壳优先按 `shell_manifest` 扫描本机 exe，只下载缺失分片重建 `pvp-desktop.exe`，失败再回退完整壳包；
+  仅当壳版本更高时提示壳更新，壳相同而游戏版本更高时不重复下壳，
+  而是提示用「检查本体更新」走内容索引差分。旧清单没有 `shell_*` 字段时返回 `reason=no_manifest`，不报错。
 - 下载用 Windows 自带的 `curl.exe`，解压/列目录用 Windows 自带的 `tar.exe`（都需要 Windows 10 1803+）；
   下载后校验大小、SHA-256、zip 只能含一个 `pvp-desktop.exe` 与它的 PE 头（MZ），再暂存到 `.cache/desktop-update/stage/`。
 - 点「重启并更新」会先停掉当前实例，再由隐藏的 PowerShell 脚本等旧进程退出；旧进程 20 秒内没退出就中止，不改任何程序文件。
@@ -136,11 +138,11 @@
 
 ## 边界
 
-- 不进游戏本体发行 zip / 增量补丁（留在公开仓库的 `desktop/` 与主库 dev，玩家自动更新只更新游戏本体）
+- 不进游戏本体发行 zip / 内容索引附件（留在公开仓库的 `desktop/` 与主库 dev，玩家自动更新只更新游戏本体）
 - 桌面版单独打一个 zip 挂 Release 附件：`游戏本体发行包全部内容 + 根目录 pvp-desktop.exe`，不带 `.bat`；
   另打一个只含 `pvp-desktop.exe` 的壳更新包 `plant-vs-plant-shell-<桌面壳版本>.zip`；
   打包/补传命令：`python tools/make_release.py --desktop-only`（加 `--publish --gitee` 上传到已有同版本 Release，
-  同时上传 `desktop.json` 更新清单、完整桌面版 zip 与壳更新包）
+  同时上传 `desktop.json` 更新清单、完整桌面版 zip、壳更新包与壳 exe 内容索引/分片）
 - 2026-12-19 对齐安卓壳：顶部固定「首页」标签 + 右上角 ⚙（窗口按钮仍固定最右）；设置弹层覆盖内容区不切标签；三套皮肤复用主库 `shell-ui/theme.css`（默认植物绿 / 蓝灰 / Obsidian 紫灰，保存到 `.cache/desktop-skin.txt`）；首页改为与安卓同结构的四张服务卡。
 - 壳前端共用资源：主库 `shell-ui/`（`theme.css` 已被两端引用；`docs.js` 已用于安卓站内文档，桌面文档面板待接入）。
 - 验收方式：可设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`，用 CDP 直接点页面/截图
