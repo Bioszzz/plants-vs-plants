@@ -1,0 +1,38 @@
+/* 植物斗争 · 壳内前端共用主题色表（安卓 POC / Windows 桌面壳 / 游戏页共用）
+ * 默认植物绿（:root），可选蓝灰（data-theme="slate"）与 Obsidian 紫灰（data-theme="obsidian"）。
+ * 修改后运行 python tools/gen_shell_ui.py 同步生成安卓 ShellUiAssets.java；
+ * 桌面壳编译时直接 include_str 本文件。 */
+:root{
+  --bg:#121815;--canvas:#0b100d;--panel:#1a211d;--panel2:#141a17;--card:#222c26;
+  --border:#33423a;--border-strong:#3d5345;--text:#e6efe8;--text-strong:#f2f8f3;
+  --muted:#93a89a;--accent:#5ec27a;--link:#82d99b;
+  --accent-bg:#2b5a3d;--accent-bg-hover:#366e4b;--accent-contrast:#effff3;
+  --hover:#26332c;--input-bg:#101512;--danger:#e05a5a;--danger-bg:#3a2424;--danger-text:#ffb0b0;
+  --ok:#5ec27a;--warn:#f0b429;
+  --selection-bg:rgba(94,194,122,0.35);--selection-text:#ffffff;
+}
+[data-theme="slate"]{
+  --bg:#17181c;--canvas:#0e0f13;--panel:#1e2024;--panel2:#1b1c20;--card:#22252c;
+  --border:#2a2d35;--border-strong:#343842;--text:#d7d9e0;--text-strong:#eef0f6;
+  --muted:#8b909c;--accent:#7aa2f7;--link:#9db8f5;
+  --accent-bg:#2f4a7a;--accent-bg-hover:#3a5a92;--accent-contrast:#f2f6ff;
+  --hover:#24272e;--input-bg:#15161a;--danger:#e05a5a;--danger-bg:#3a2424;--danger-text:#ffb0b0;
+  --ok:#3fb950;--warn:#f0b429;
+  --selection-bg:rgba(122,162,247,0.36);--selection-text:#f2f6ff;
+}
+[data-theme="obsidian"]{
+  --bg:#1e1e1e;--canvas:#141414;--panel:#262626;--panel2:#222222;--card:#2a2a2a;
+  --border:#333333;--border-strong:#424242;--text:#d4d4d4;--text-strong:#ececec;
+  --muted:#999999;--accent:#a882ff;--link:#b9a4ff;
+  --accent-bg:#5c4a8a;--accent-bg-hover:#6c58a0;--accent-contrast:#f0eaff;
+  --hover:#2d2d2d;--input-bg:#1a1a1a;--danger:#e05a5a;--danger-bg:#3a2424;--danger-text:#ffb0b0;
+  --ok:#3fb950;--warn:#f0b429;
+  --selection-bg:rgba(124,98,210,0.58);--selection-text:#ffffff;
+}
+/* 壳内页面（首页/设置）滚动条也跟皮肤走；页面自己的 ::-webkit-scrollbar 隐藏规则优先级更高 */
+*{scrollbar-width:thin;scrollbar-color:var(--border-strong) var(--scroll-track,var(--bg));}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:var(--scroll-track,var(--bg))}
+::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:8px;border:2px solid var(--scroll-track,var(--bg))}
+::-webkit-scrollbar-thumb:hover{background:var(--accent-bg)}
+::-webkit-scrollbar-corner{background:var(--scroll-track,var(--bg))}
