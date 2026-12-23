@@ -1063,10 +1063,114 @@ pub fn spawn_apply(root: &Path, downloaded: &DownloadedUpdate) -> Result<(), Str
 
 // ------------------------------------------------------------------ 游戏本体更新（Python 更新器）
 
+/// 桌面壳调用本地 Python 更新器的兼容引导脚本。
+/// 新版 updater.py 有 check_info_payload/install_latest_payload；旧发行包（如 v1.0.0-test.1）
+/// 里的 updater.py 还没有这两个函数和 --json-* 参数，直接传参会进入交互模式并退出 3。
+/// 这里动态加载本地 src/updater.py：有 JSON 入口就用，没有就用旧版 plan()/fetch_latest()+install_update() 拼同样的 JSON。
+const BODY_PY: &str = r#"
+import importlib.util, json, os, sys
+flag = sys.argv[1] if len(sys.argv) > 1 else ''
+root = os.getcwd()
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False))
+
+def legacy_check(u, root):
+    cur = u.read_version(root)
+    pref = u.read_channel_pref(root)
+    ch = u.effective_channel(cur, pref)
+    p = {'ok': False, 'has_update': False, 'version': cur, 'latest': '',
+         'channel': ch, 'channel_pref': pref, 'notes': '',
+         'can_update': False, 'size': 0, 'err': ''}
+    if not ch:
+        p['err'] = '当前版本号读不出来，无法判断更新通道'
+        return p
+    cur2, info, has = u.plan(base=root)
+    if info.get('err'):
+        p['err'] = info['err']
+        return p
+    latest = info.get('tag') or ''
+    p.update({
+        'ok': True,
+        'has_update': bool(has),
+        'latest': latest,
+        'channel': info.get('channel') or ch,
+        'notes': info.get('notes') or '',
+        'can_update': bool(has and info.get('asset_url')),
+        'size': info.get('asset_size') or 0,
+    })
+    return p
+
+def legacy_install(u, root):
+    cur = u.read_version(root)
+    pref = u.read_channel_pref(root)
+    ch = u.effective_channel(cur, pref)
+    p = {'ok': False, 'from': cur, 'to': '', 'backup': '',
+         'files': 0, 'backup_files': 0, 'via': '', 'fallback': False,
+         'patch_err': '', 'channel': ch, 'need_restart': True, 'err': ''}
+    if not ch:
+        p['err'] = '当前版本号读不出来，无法判断更新通道'
+        return p
+    info = u.fetch_latest(current=cur, pref=pref, base=root)
+    if info.get('err'):
+        p['err'] = info['err']
+        return p
+    if not info.get('tag') or u.ver_key(info['tag']) <= u.ver_key(cur):
+        p['err'] = '已是最新（%s）' % (cur or '未知版本')
+        return p
+    has_patch = False
+    if hasattr(u, 'patch_for'):
+        try:
+            has_patch = bool(u.patch_for(info, cur))
+        except Exception:
+            has_patch = False
+    if not info.get('asset_url') and not has_patch:
+        p['err'] = '这个发行版没有可用的更新包'
+        return p
+    try:
+        res = u.install_update(info, base=root, cur=cur)
+    except Exception as exc:
+        p['err'] = '%s: %s' % (type(exc).__name__, exc)
+        return p
+    p.update({
+        'ok': True,
+        'from': cur,
+        'to': info['tag'],
+        'backup': res.get('backup') or '',
+        'files': int(res.get('files') or 0),
+        'backup_files': int(res.get('backup_files') or 0),
+        'via': res.get('via') or 'full',
+        'fallback': bool(res.get('fallback')),
+        'patch_err': res.get('patch_err') or '',
+        'channel': info.get('channel') or ch,
+    })
+    return p
+
+try:
+    path = os.path.join(root, 'src', 'updater.py')
+    spec = importlib.util.spec_from_file_location('pvp_updater_local', path)
+    u = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(u)
+    if flag == '--json-check':
+        if hasattr(u, 'check_info_payload'):
+            p = u.check_info_payload(base=root)
+        else:
+            p = legacy_check(u, root)
+    else:
+        if hasattr(u, 'install_latest_payload'):
+            p = u.install_latest_payload(base=root)
+        else:
+            p = legacy_install(u, root)
+    emit(p)
+except Exception as exc:
+    emit({'ok': False, 'err': '%s: %s' % (type(exc).__name__, exc)})
+"#;
+
 fn python_update_json(root: &Path, python: &str, flag: &str) -> Result<Value, String> {
     let mut cmd = Command::new(python);
     cmd.current_dir(root)
-        .arg("src/updater.py")
+        .arg("-c")
+        .arg(BODY_PY)
         .arg(flag)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
