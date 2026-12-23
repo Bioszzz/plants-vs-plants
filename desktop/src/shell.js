@@ -316,38 +316,68 @@
       if (tag) tag.textContent = '预览 ' + p + '%';
     }
     window.__pvpZoomPreview = renderZoomPreview;
+    var modalPrimaryAction = null;
+    var modalSecondaryAction = null;
+    var modalClosable = true;
+    function byId(id) { return document.getElementById(id); }
+    function renderModal(m) {
+      var mask = byId('upd-modal');
+      if (!mask) return;
+      if (!m || !m.open) {
+        mask.classList.remove('show');
+        mask.setAttribute('aria-hidden', 'true');
+        return;
+      }
+      mask.classList.add('show');
+      mask.setAttribute('aria-hidden', 'false');
+      var title = byId('upd-modal-title');
+      var st = byId('upd-modal-status');
+      var ver = byId('upd-modal-ver');
+      var detail = byId('upd-modal-detail');
+      var notes = byId('upd-modal-notes');
+      var p = byId('upd-modal-primary');
+      var sec = byId('upd-modal-secondary');
+      var x = byId('upd-modal-x');
+      if (title) title.textContent = m.title || '检查更新';
+      if (st) {
+        st.textContent = m.status_text || '';
+        st.className = 'modal-status ' + (m.status_kind || 'info');
+      }
+      if (ver) ver.textContent = m.version_text || '';
+      if (detail) detail.textContent = m.detail || '';
+      if (notes) notes.textContent = m.notes || '';
+      modalPrimaryAction = m.primary ? m.primary.action : null;
+      modalSecondaryAction = m.secondary ? m.secondary.action : null;
+      modalClosable = m.closable !== false;
+      if (p) {
+        if (m.primary) {
+          p.style.display = '';
+          p.textContent = m.primary.label;
+          p.disabled = false;
+        } else {
+          p.style.display = 'none';
+        }
+      }
+      if (sec) {
+        if (m.secondary) {
+          sec.style.display = '';
+          sec.textContent = m.secondary.label;
+          sec.disabled = false;
+        } else {
+          sec.style.display = 'none';
+        }
+      }
+      if (x) x.style.display = modalClosable ? '' : 'none';
+    }
     function renderUpdate(s) {
       if (!s) return;
-      var st = document.getElementById('upd-status');
-      var chk = document.getElementById('upd-check');
-      var inst = document.getElementById('upd-install');
-      var notes = document.getElementById('upd-notes');
-      if (st) st.textContent = s.message || '';
-      if (chk) {
-        chk.disabled = !!s.check_disabled;
-        chk.textContent = s.check_label || '检查更新';
-      }
-      if (inst) {
-        if (s.action === 'download' || s.action === 'apply') {
-          inst.style.display = '';
-          inst.disabled = false;
-          inst.textContent = s.action_label || (s.action === 'apply' ? '重启并更新' : '下载更新');
-        } else {
-          inst.style.display = 'none';
-        }
-      }
-      if (notes) {
-        if (s.notes) {
-          notes.style.display = '';
-          notes.textContent = s.notes;
-        } else {
-          notes.style.display = 'none';
-          notes.textContent = '';
-        }
-      }
-      var chNote = document.getElementById('upd-channel-note');
+      var chNote = byId('upd-channel-note');
       if (chNote) {
-        if (s.channel === 'test') chNote.textContent = '当前通道：测试版（测试版和正式版都会检查）';
+        if (s.channel_switched) {
+          if (s.channel === 'test') chNote.textContent = '已切换到测试版，下次检查生效（测试版和正式版都会检查）';
+          else if (s.channel === 'stable') chNote.textContent = '已切换到稳定版，下次检查生效（只检查正式版）';
+          else chNote.textContent = '已切换更新通道，下次检查生效';
+        } else if (s.channel === 'test') chNote.textContent = '当前通道：测试版（测试版和正式版都会检查）';
         else if (s.channel === 'stable') chNote.textContent = '当前通道：稳定版（只检查正式版）';
         else chNote.textContent = '当前版本读不到，暂时无法判断更新通道';
       }
@@ -357,6 +387,7 @@
         b.setAttribute('aria-pressed', active ? 'true' : 'false');
         b.disabled = !!s.channel_locked;
       });
+      renderModal(s.modal);
     }
     var lastUpdate = null;
     window.__pvpUpdate = function (s) {
@@ -365,6 +396,19 @@
     };
     onReady(function () {
       if (lastUpdate) renderUpdate(lastUpdate);
+      var mp = byId('upd-modal-primary');
+      var ms = byId('upd-modal-secondary');
+      var mx = byId('upd-modal-x');
+      if (mp) mp.addEventListener('click', function () {
+        if (modalPrimaryAction) ipc('settings:modal:' + modalPrimaryAction);
+      });
+      if (ms) ms.addEventListener('click', function () {
+        if (modalSecondaryAction) ipc('settings:modal:' + modalSecondaryAction);
+      });
+      if (mx) mx.addEventListener('click', function () {
+        if (modalClosable) ipc('settings:modal:close');
+      });
+      ipc('settings:state');
       var card = document.getElementById('zoom-card');
       if (card) {
         var zstate = {

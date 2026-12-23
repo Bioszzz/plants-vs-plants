@@ -1306,6 +1306,8 @@ USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版
     python src/updater.py --check      只检查：有新版的退出码 1，已最新 0
     python src/updater.py --yes  /  -y 不询问，直接装（给脚本 / bat 用）
     python src/updater.py --dry-run    只下载 + 校验，绝不覆盖
+    python src/updater.py --json-check / --json-install
+                                      给桌面壳调用：结果输出一行 JSON，不交互
     python src/updater.py -h / --help  看这段说明
 
 它只覆盖 zip / 补丁里真实存在的那些文件：.userdata/、dist/、.cache/ 一律不碰。
@@ -1313,6 +1315,80 @@ USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版
 可在设置页手动切换稳定/测试通道（保存在 .cache/update-channel.txt，优先于版本号）。
 完整包装完必须关掉程序重新打开（或壳里停全部服务）—— 现在跑的仍然是旧代码。
 """
+
+
+def check_info_payload(base=None, pref=None):
+    """桌面壳「检查本体更新」用：返回可 JSON 序列化的检查结果。"""
+    base = base or BASE_DIR
+    cur = read_version(base)
+    if pref is None:
+        pref = read_channel_pref(base)
+    ch = effective_channel(cur, pref)
+    payload = {"ok": False, "has_update": False, "version": cur,
+               "latest": "", "channel": ch, "channel_pref": pref,
+               "notes": "", "can_update": False, "size": 0, "err": ""}
+    if not ch:
+        payload["err"] = "当前版本号读不出来，无法判断更新通道"
+        return payload
+    info = fetch_latest(current=cur, pref=pref, base=base)
+    if info["err"]:
+        payload["err"] = info["err"]
+        return payload
+    latest = info["tag"]
+    has = bool(latest) and ver_key(latest) > ver_key(cur)
+    payload.update({
+        "ok": True,
+        "has_update": has,
+        "latest": latest,
+        "channel": info.get("channel") or ch,
+        "notes": info["notes"],
+        "can_update": bool(has and info["asset_url"]),
+        "size": info["asset_size"] or 0,
+    })
+    return payload
+
+
+def install_latest_payload(base=None, pref=None):
+    """桌面壳「更新本体」用：检查并安装，优先增量补丁，失败回退完整包。"""
+    base = base or BASE_DIR
+    cur = read_version(base)
+    if pref is None:
+        pref = read_channel_pref(base)
+    ch = effective_channel(cur, pref)
+    payload = {"ok": False, "from": cur, "to": "", "backup": "",
+               "files": 0, "backup_files": 0, "via": "", "fallback": False,
+               "patch_err": "", "channel": ch, "need_restart": True, "err": ""}
+    if not ch:
+        payload["err"] = "当前版本号读不出来，无法判断更新通道"
+        return payload
+    info = fetch_latest(current=cur, pref=pref, base=base)
+    if info["err"]:
+        payload["err"] = info["err"]
+        return payload
+    if not info["tag"] or ver_key(info["tag"]) <= ver_key(cur):
+        payload["err"] = "已是最新（%s）" % (cur or "未知版本")
+        return payload
+    if not info["asset_url"] and not patch_for(info, cur):
+        payload["err"] = "这个发行版没有可用的更新包"
+        return payload
+    try:
+        res = install_update(info, base=base, cur=cur)
+    except Exception as exc:                           # noqa: BLE001
+        payload["err"] = "%s: %s" % (type(exc).__name__, exc)
+        return payload
+    payload.update({
+        "ok": True,
+        "from": cur,
+        "to": info["tag"],
+        "backup": res.get("backup") or "",
+        "files": int(res.get("files") or 0),
+        "backup_files": int(res.get("backup_files") or 0),
+        "via": res.get("via") or "full",
+        "fallback": bool(res.get("fallback")),
+        "patch_err": res.get("patch_err") or "",
+        "channel": info.get("channel") or ch,
+    })
+    return payload
 
 
 def dry_run(binary, tag, base=None):
@@ -1397,6 +1473,13 @@ def main(argv=None):
     if any(a in ("-h", "--help") for a in argv):
         print(USAGE)
         return 0
+    if "--json-check" in argv or "--json-install" in argv:
+        if "--json-install" in argv:
+            payload = install_latest_payload()
+        else:
+            payload = check_info_payload()
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0 if payload.get("ok") else 1
     only_check = "--check" in argv
     assume_yes = "--yes" in argv or "-y" in argv
     dry = "--dry-run" in argv

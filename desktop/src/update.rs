@@ -1,8 +1,10 @@
-//! 桌面壳自动更新：检查 Gitee Release 的 `desktop.json` → 下载整包 → 校验 → 重启替换。
+//! 桌面壳自动更新：检查 Gitee Release 的 `desktop.json` → 下载只含 exe 的壳包 → 校验 → 重启替换。
 //!
 //! 设计边界：
-//!   · 只读取 Gitee 的 HTTPS 地址；下载的 zip 必须通过文件名、大小、SHA-256（若有）、
-//!     目录结构与 PE 头检查，避免把 HTML 错误页或结构不对的包当更新。
+//!   · 只读取 Gitee 的 HTTPS 地址；下载的壳包必须通过文件名、大小、SHA-256、
+//!     单文件结构与 PE 头检查，避免把 HTML 错误页或结构不对的包当更新。
+//!   · 壳更新只替换 `pvp-desktop.exe`；游戏本体由「检查本体更新」走 `src/updater.py`
+//!     的增量补丁（匹配不到才回退完整包）。
 //!   · 安装前确认 exe 就在项目根目录（发行版布局），开发时从 `desktop/target/release`
 //!     启动不会覆盖仓库目录。
 //!   · 真正替换交给一个隐藏的 PowerShell 小脚本：它等旧进程退出后再覆盖文件并重启，
@@ -23,8 +25,9 @@ const API_RELEASES: &str =
     "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases?per_page=100";
 const API_TAG_PREFIX: &str = "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases/tags/";
 const META_NAME: &str = "desktop.json";
+const SHELL_EXE_NAME: &str = "pvp-desktop.exe";
 const MAX_META_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ZIP_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SHELL_ZIP_BYTES: u64 = 64 * 1024 * 1024;
 const UA: &str = "pvp-desktop-updater";
 
 #[derive(Clone, Debug)]
@@ -32,20 +35,43 @@ pub struct DesktopUpdate {
     pub release_tag: String,
     pub shell_version: String,
     pub game_version: String,
-    pub zip_name: String,
-    pub zip_url: String,
-    pub zip_size: u64,
-    pub sha256: String,
+    pub shell_zip_name: String,
+    pub shell_zip_url: String,
+    pub shell_zip_size: u64,
+    pub shell_sha256: String,
     pub notes: String,
     pub available: bool,
-    /// new_shell / new_game / latest / newer_local_shell
+    /// new_shell / body_only / latest / newer_local_shell / no_release / no_manifest
     pub reason: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct DownloadedUpdate {
-    /// 解压后的顶层目录：`.cache/desktop-update/stage/plant-vs-plant-desktop-v0.86`
+    /// 只含 `pvp-desktop.exe` 的暂存目录：`.cache/desktop-update/stage`
     pub stage_content: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BodyUpdateInfo {
+    pub has_update: bool,
+    pub version: String,
+    pub latest: String,
+    pub channel: String,
+    pub notes: String,
+    pub can_update: bool,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BodyInstallResult {
+    pub from: String,
+    pub to: String,
+    pub backup: String,
+    pub files: u64,
+    pub backup_files: u64,
+    pub via: String,
+    pub fallback: bool,
+    pub patch_err: String,
 }
 
 /// 解析为 (数字核心, 预发布标记, 预发布段)。预发布（test/rc）小于同核心正式版。
@@ -226,8 +252,8 @@ fn select_release<'a>(
     Ok(best)
 }
 
-fn valid_zip_name(name: &str) -> bool {
-    name.starts_with("plant-vs-plant-desktop-")
+fn valid_shell_zip_name(name: &str) -> bool {
+    name.starts_with("plant-vs-plant-shell-")
         && name.ends_with(".zip")
         && name.len() <= 160
         && !name.contains('/')
@@ -298,36 +324,6 @@ pub fn parse_desktop_update(
     } else {
         game_raw
     };
-    let zip_name = meta
-        .get("zip")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if !valid_zip_name(&zip_name) {
-        return Err("desktop.json 的 zip 文件名不合法".to_string());
-    }
-    let zip_url = asset_url_for(assets, &zip_name)
-        .ok_or_else(|| format!("发行版里找不到桌面包 {}", zip_name))?;
-    let sha256 = meta
-        .get("sha256")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    if !sha256.is_empty()
-        && (sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err("desktop.json 的 sha256 不合法".to_string());
-    }
-    let meta_size = meta.get("zip_size").and_then(|v| v.as_u64()).unwrap_or(0);
-    let asset_size = assets
-        .iter()
-        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some(zip_name.as_str()))
-        .and_then(|a| a.get("size"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let zip_size = if asset_size > 0 { asset_size } else { meta_size };
     let notes: String = meta
         .get("notes")
         .and_then(|v| v.as_str())
@@ -336,13 +332,62 @@ pub fn parse_desktop_update(
         .chars()
         .take(600)
         .collect();
+    let shell_zip_name = meta
+        .get("shell_zip")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let shell_sha256 = meta
+        .get("shell_sha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    // 兼容旧清单：没有独立壳包字段时只提示「当前发行版没有壳更新包」，不让整个检查报错。
+    if shell_zip_name.is_empty() && shell_sha256.is_empty() {
+        return Ok(DesktopUpdate {
+            release_tag,
+            shell_version: remote_shell,
+            game_version: remote_game,
+            shell_zip_name: String::new(),
+            shell_zip_url: String::new(),
+            shell_zip_size: 0,
+            shell_sha256: String::new(),
+            notes,
+            available: false,
+            reason: "no_manifest".to_string(),
+        });
+    }
+    if !valid_shell_zip_name(&shell_zip_name) {
+        return Err("desktop.json 的 shell_zip 文件名不合法".to_string());
+    }
+    let shell_zip_url = asset_url_for(assets, &shell_zip_name)
+        .ok_or_else(|| format!("发行版里找不到壳更新包 {}", shell_zip_name))?;
+    if shell_sha256.len() != 64
+        || !shell_sha256.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("desktop.json 的 shell_sha256 不合法".to_string());
+    }
+    let meta_size = meta
+        .get("shell_size")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let asset_size = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some(shell_zip_name.as_str()))
+        .and_then(|a| a.get("size"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let shell_zip_size = if asset_size > 0 { asset_size } else { meta_size };
 
     let shell_cmp = cmp_version(&remote_shell, shell_ver);
     let game_cmp = cmp_version(&remote_game, game_ver);
     let (available, reason) = if shell_cmp == Ordering::Greater {
         (true, "new_shell".to_string())
     } else if shell_cmp == Ordering::Equal && game_cmp == Ordering::Greater {
-        (true, "new_game".to_string())
+        // 壳没变、只是游戏本体更新：不重复下载壳；交给「检查本体更新」走增量补丁。
+        (false, "body_only".to_string())
     } else if shell_cmp == Ordering::Less {
         (false, "newer_local_shell".to_string())
     } else {
@@ -353,10 +398,10 @@ pub fn parse_desktop_update(
         release_tag,
         shell_version: remote_shell,
         game_version: remote_game,
-        zip_name,
-        zip_url,
-        zip_size,
-        sha256,
+        shell_zip_name,
+        shell_zip_url,
+        shell_zip_size,
+        shell_sha256,
         notes,
         available,
         reason,
@@ -426,10 +471,10 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
             release_tag: String::new(),
             shell_version: shell_ver.to_string(),
             game_version: game_ver.to_string(),
-            zip_name: String::new(),
-            zip_url: String::new(),
-            zip_size: 0,
-            sha256: String::new(),
+            shell_zip_name: String::new(),
+            shell_zip_url: String::new(),
+            shell_zip_size: 0,
+            shell_sha256: String::new(),
             notes: String::new(),
             available: false,
             reason: "no_release".to_string(),
@@ -471,10 +516,10 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
             release_tag,
             shell_version: shell_ver.to_string(),
             game_version: game_ver.to_string(),
-            zip_name: String::new(),
-            zip_url: String::new(),
-            zip_size: 0,
-            sha256: String::new(),
+            shell_zip_name: String::new(),
+            shell_zip_url: String::new(),
+            shell_zip_size: 0,
+            shell_sha256: String::new(),
             notes: String::new(),
             available: false,
             reason: "no_manifest".to_string(),
@@ -485,13 +530,16 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
 }
 
 pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<DownloadedUpdate, String> {
-    if !is_gitee_url(&info.zip_url) {
+    if !is_gitee_url(&info.shell_zip_url) {
         return Err("更新包地址不安全（只允许 https://gitee.com）".to_string());
+    }
+    if !valid_shell_zip_name(&info.shell_zip_name) {
+        return Err("桌面壳更新包文件名不合法".to_string());
     }
     let dir = root.join(".cache").join("desktop-update");
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新缓存目录失败：{}", e))?;
-    let zip_path = dir.join("download.zip");
-    let part_path = dir.join("download.zip.part");
+    let zip_path = dir.join("download-shell.zip");
+    let part_path = dir.join("download-shell.zip.part");
     let stage_root = dir.join("stage");
     let _ = fs::remove_file(&part_path);
     if stage_root.exists() {
@@ -504,13 +552,13 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
         "--connect-timeout",
         "10",
         "--max-time",
-        "300",
+        "180",
         "-A",
         UA,
         "-o",
     ])
     .arg(&part_path)
-    .arg(&info.zip_url)
+    .arg(&info.shell_zip_url)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::piped());
@@ -536,34 +584,31 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
         let _ = fs::remove_file(&part_path);
         return Err("下载到的更新包是空的".to_string());
     }
-    if meta.len() > MAX_ZIP_BYTES {
+    if meta.len() > MAX_SHELL_ZIP_BYTES {
         let _ = fs::remove_file(&part_path);
-        return Err(format!("更新包过大（{} 字节）", meta.len()));
+        return Err(format!("壳更新包过大（{} 字节）", meta.len()));
     }
-    if info.zip_size > 0 && meta.len() != info.zip_size {
+    if info.shell_zip_size > 0 && meta.len() != info.shell_zip_size {
         let _ = fs::remove_file(&part_path);
         return Err(format!(
-            "更新包大小不符：期望 {} 字节，实际 {} 字节",
-            info.zip_size,
+            "壳更新包大小不符：期望 {} 字节，实际 {} 字节",
+            info.shell_zip_size,
             meta.len()
         ));
     }
-    if !info.sha256.is_empty() {
-        let got = sha256_hex_file(&part_path)?;
-        if !got.eq_ignore_ascii_case(&info.sha256) {
-            let _ = fs::remove_file(&part_path);
-            return Err("更新包校验失败（SHA-256 不一致）".to_string());
-        }
+    let got = sha256_hex_file(&part_path)?;
+    if !got.eq_ignore_ascii_case(&info.shell_sha256) {
+        let _ = fs::remove_file(&part_path);
+        return Err("壳更新包校验失败（SHA-256 不一致）".to_string());
     }
-    let stage_content = validate_and_extract_zip(&part_path, &stage_root)?;
+    let stage_content = extract_shell_zip(&part_path, &stage_root)?;
     let _ = fs::remove_file(&zip_path);
     fs::rename(&part_path, &zip_path).map_err(|e| format!("保存更新包失败：{}", e))?;
     Ok(DownloadedUpdate { stage_content })
 }
 
-fn validate_zip_entries(listing: &str) -> Result<String, String> {
-    let mut top: Option<String> = None;
-    let mut count = 0usize;
+fn validate_shell_zip_entries(listing: &str) -> Result<(), String> {
+    let mut files = 0usize;
     for raw in listing.lines() {
         let line = raw.trim().trim_end_matches('\r');
         if line.is_empty() {
@@ -575,33 +620,26 @@ fn validate_zip_entries(listing: &str) -> Result<String, String> {
             continue;
         }
         if norm.starts_with('/') || norm.contains(':') {
-            return Err(format!("更新包里有绝对路径：{}", line));
+            return Err(format!("壳更新包里有绝对路径：{}", line));
         }
-        let parts: Vec<&str> = norm.split('/').collect();
-        if parts.is_empty() || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
-            return Err(format!("更新包里有越界路径：{}", line));
+        if norm.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            return Err(format!("壳更新包里有越界路径：{}", line));
         }
-        let first = parts[0].to_string();
-        match &top {
-            None => top = Some(first),
-            Some(t) if *t != first => {
-                return Err("更新包里有多个顶层目录（不是桌面版发行包）".to_string())
-            }
-            _ => {}
+        if norm != SHELL_EXE_NAME {
+            return Err(format!("壳更新包只能包含 {}：{}", SHELL_EXE_NAME, line));
         }
-        count += 1;
-        if count > 20000 {
-            return Err("更新包文件数量异常".to_string());
+        files += 1;
+        if files > 1 {
+            return Err("壳更新包文件数量异常".to_string());
         }
     }
-    let top = top.ok_or_else(|| "更新包是空的".to_string())?;
-    if !top.starts_with("plant-vs-plant-desktop-") {
-        return Err(format!("更新包顶层目录不符合桌面版命名：{}", top));
+    if files != 1 {
+        return Err(format!("壳更新包缺少 {}", SHELL_EXE_NAME));
     }
-    Ok(top)
+    Ok(())
 }
 
-fn validate_and_extract_zip(zip: &Path, stage_root: &Path) -> Result<PathBuf, String> {
+fn extract_shell_zip(zip: &Path, stage_root: &Path) -> Result<PathBuf, String> {
     let mut list_cmd = Command::new("tar.exe");
     list_cmd
         .arg("-tf")
@@ -619,10 +657,10 @@ fn validate_and_extract_zip(zip: &Path, stage_root: &Path) -> Result<PathBuf, St
     })?;
     if !out.status.success() {
         let tail = curl_stderr_tail(&out);
-        return Err(format!("更新包不是有效的 zip：{}", tail));
+        return Err(format!("壳更新包不是有效的 zip：{}", tail));
     }
     let listing = String::from_utf8_lossy(&out.stdout);
-    let top = validate_zip_entries(&listing)?;
+    validate_shell_zip_entries(&listing)?;
 
     fs::create_dir_all(stage_root).map_err(|e| format!("创建解压目录失败：{}", e))?;
     let mut x_cmd = Command::new("tar.exe");
@@ -636,26 +674,24 @@ fn validate_and_extract_zip(zip: &Path, stage_root: &Path) -> Result<PathBuf, St
         .stderr(Stdio::piped());
     #[cfg(windows)]
     x_cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = x_cmd.output().map_err(|e| format!("解压更新包失败：{}", e))?;
+    let out = x_cmd.output().map_err(|e| format!("解压壳更新包失败：{}", e))?;
     if !out.status.success() {
         let tail = curl_stderr_tail(&out);
-        return Err(format!("解压更新包失败：{}", tail));
+        return Err(format!("解压壳更新包失败：{}", tail));
     }
-    let stage_content = stage_root.join(&top);
-    for need in ["pvp-desktop.exe", "VERSION", "src/webui.py", "release.json"] {
-        if !stage_content.join(need).is_file() {
-            return Err(format!("更新包缺少必要文件：{}", need));
-        }
+    let exe_path = stage_root.join(SHELL_EXE_NAME);
+    if !exe_path.is_file() {
+        return Err(format!("壳更新包缺少 {}", SHELL_EXE_NAME));
     }
-    let mut f = fs::File::open(stage_content.join("pvp-desktop.exe"))
-        .map_err(|e| format!("打不开更新包里的 pvp-desktop.exe：{}", e))?;
+    let mut f = fs::File::open(&exe_path)
+        .map_err(|e| format!("打不开更新包里的 {}：{}", SHELL_EXE_NAME, e))?;
     let mut hdr = [0u8; 2];
     f.read_exact(&mut hdr)
-        .map_err(|_| "更新包里的 pvp-desktop.exe 不完整".to_string())?;
+        .map_err(|_| format!("更新包里的 {} 不完整", SHELL_EXE_NAME))?;
     if &hdr != b"MZ" {
-        return Err("更新包里的 pvp-desktop.exe 不是有效的 Windows 程序".to_string());
+        return Err(format!("更新包里的 {} 不是有效的 Windows 程序", SHELL_EXE_NAME));
     }
-    Ok(stage_content)
+    Ok(stage_root.to_path_buf())
 }
 
 // ------------------------------------------------------------------ SHA-256
@@ -940,6 +976,7 @@ try {
 } catch {
   $errText = ($_ | Out-String)
   Write-UpdateLog 'desktop-update-error.log' ("更新失败：" + $errText + "`n备份目录：" + $backupDir)
+  try { Remove-Item -LiteralPath (Join-Path $logDir 'desktop-update-pending.txt') -Force -ErrorAction SilentlyContinue } catch {}
   if ($copyStarted -and $backupDir -and (Test-Path -LiteralPath $backupDir -PathType Container)) {
     try {
       Clear-ProgramTree $RootDir
@@ -990,12 +1027,10 @@ pub fn spawn_apply(root: &Path, downloaded: &DownloadedUpdate) -> Result<(), Str
         );
     }
     let stage_content = &downloaded.stage_content;
-    if !stage_content.join("pvp-desktop.exe").is_file() {
+    if !stage_content.join(SHELL_EXE_NAME).is_file() {
         return Err("更新暂存目录不完整，请重新下载".to_string());
     }
-    let stage_root = stage_content
-        .parent()
-        .ok_or_else(|| "更新暂存目录路径异常".to_string())?;
+    let stage_root = stage_content;
     let dir = root.join(".cache").join("desktop-update");
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{}", e))?;
     let script = dir.join("apply.ps1");
@@ -1024,6 +1059,93 @@ pub fn spawn_apply(root: &Path, downloaded: &DownloadedUpdate) -> Result<(), Str
         stage_root.to_string_lossy().to_string(),
     ];
     spawn_powershell(&script, &args)
+}
+
+// ------------------------------------------------------------------ 游戏本体更新（Python 更新器）
+
+fn python_update_json(root: &Path, python: &str, flag: &str) -> Result<Value, String> {
+    let mut cmd = Command::new(python);
+    cmd.current_dir(root)
+        .arg("src/updater.py")
+        .arg(flag)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("无法启动 Python 更新器（{}）：{}", python, e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| l.starts_with('{'))
+        .unwrap_or("");
+    if line.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: String = stderr.trim().replace(['\r', '\n'], " ").chars().take(220).collect();
+        return Err(if tail.is_empty() {
+            format!("Python 更新器没有返回结果（退出码 {:?}）", out.status.code())
+        } else {
+            format!("Python 更新器没有返回结果：{}", tail)
+        });
+    }
+    serde_json::from_str::<Value>(line).map_err(|e| {
+        format!(
+            "Python 更新器返回的内容无法解析：{}",
+            e
+        )
+    })
+}
+
+fn payload_err(v: &Value) -> String {
+    let s = v
+        .get("err")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    if s.is_empty() {
+        "更新器返回失败但没有说明原因".to_string()
+    } else {
+        s.chars().take(300).collect()
+    }
+}
+
+pub fn body_check(root: &Path, python: &str) -> Result<BodyUpdateInfo, String> {
+    let v = python_update_json(root, python, "--json-check")?;
+    if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return Err(payload_err(&v));
+    }
+    Ok(BodyUpdateInfo {
+        has_update: v.get("has_update").and_then(|x| x.as_bool()).unwrap_or(false),
+        version: v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        latest: v.get("latest").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        channel: v.get("channel").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        notes: v.get("notes").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        can_update: v.get("can_update").and_then(|x| x.as_bool()).unwrap_or(false),
+        size: v.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+    })
+}
+
+pub fn body_install(root: &Path, python: &str) -> Result<BodyInstallResult, String> {
+    let v = python_update_json(root, python, "--json-install")?;
+    if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return Err(payload_err(&v));
+    }
+    Ok(BodyInstallResult {
+        from: v.get("from").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        to: v.get("to").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        backup: v.get("backup").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        files: v.get("files").and_then(|x| x.as_u64()).unwrap_or(0),
+        backup_files: v.get("backup_files").and_then(|x| x.as_u64()).unwrap_or(0),
+        via: v.get("via").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        fallback: v.get("fallback").and_then(|x| x.as_bool()).unwrap_or(false),
+        patch_err: v.get("patch_err").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -1130,21 +1252,12 @@ mod tests {
     }
 
     #[test]
-    fn zip_entries_validation() {
-        assert_eq!(
-            validate_zip_entries(
-                "plant-vs-plant-desktop-v0.86/\nplant-vs-plant-desktop-v0.86/VERSION\n"
-            )
-            .unwrap(),
-            "plant-vs-plant-desktop-v0.86"
-        );
-        assert!(validate_zip_entries(
-            "plant-vs-plant-desktop-v0.86/VERSION\nother/VERSION\n"
-        )
-        .is_err());
-        assert!(validate_zip_entries("plant-vs-plant-desktop-v0.86/../evil\n").is_err());
-        assert!(validate_zip_entries("/abs/path\n").is_err());
-        assert!(validate_zip_entries("not-desktop/VERSION\n").is_err());
+    fn shell_zip_entries_validation() {
+        assert!(validate_shell_zip_entries("pvp-desktop.exe\n").is_ok());
+        assert!(validate_shell_zip_entries("pvp-desktop.exe\nextra.txt\n").is_err());
+        assert!(validate_shell_zip_entries("VERSION\n").is_err());
+        assert!(validate_shell_zip_entries("../pvp-desktop.exe\n").is_err());
+        assert!(validate_shell_zip_entries("/abs/pvp-desktop.exe\n").is_err());
     }
 
     #[test]
@@ -1153,22 +1266,22 @@ mod tests {
             "tag_name": "v0.86",
             "assets": [
                 {"name": "desktop.json", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/desktop.json"},
-                {"name": "plant-vs-plant-desktop-v0.86.zip", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/plant-vs-plant-desktop-v0.86.zip", "size": 12345}
+                {"name": "plant-vs-plant-shell-0.1.1.zip", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/plant-vs-plant-shell-0.1.1.zip", "size": 12345}
             ]
         });
         let meta = json!({
             "shell_version": "0.1.1",
             "game_version": "v0.86",
-            "zip": "plant-vs-plant-desktop-v0.86.zip",
-            "zip_size": 12345,
-            "sha256": "a".repeat(64),
+            "shell_zip": "plant-vs-plant-shell-0.1.1.zip",
+            "shell_size": 12345,
+            "shell_sha256": "a".repeat(64),
             "notes": "test"
         });
         let u = parse_desktop_update(&release, &meta, "0.1.0", "v0.86").unwrap();
         assert!(u.available);
         assert_eq!(u.reason, "new_shell");
-        assert_eq!(u.zip_size, 12345);
-        assert_eq!(u.zip_url, "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/plant-vs-plant-desktop-v0.86.zip");
+        assert_eq!(u.shell_zip_size, 12345);
+        assert_eq!(u.shell_zip_url, "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v0.86/plant-vs-plant-shell-0.1.1.zip");
 
         let same = parse_desktop_update(&release, &meta, "0.1.1", "v0.86").unwrap();
         assert!(!same.available);
@@ -1178,15 +1291,18 @@ mod tests {
         assert!(!newer_local.available);
         assert_eq!(newer_local.reason, "newer_local_shell");
 
-        // 壳没变但游戏版本更高：也提示更新（整包更新）
-        let meta_game = json!({
-            "shell_version": "0.1.1",
-            "game_version": "v0.87",
-            "zip": "plant-vs-plant-desktop-v0.86.zip"
-        });
+        // 壳没变但游戏版本更高：壳更新不再提示整包，交给本体更新走增量补丁
+        let mut meta_game = meta.clone();
+        meta_game["game_version"] = json!("v0.87");
         let g = parse_desktop_update(&release, &meta_game, "0.1.1", "v0.86").unwrap();
-        assert!(g.available);
-        assert_eq!(g.reason, "new_game");
+        assert!(!g.available);
+        assert_eq!(g.reason, "body_only");
+
+        // 旧清单没有 shell_zip 字段：只标记 no_manifest，不报错
+        let old_meta = json!({"shell_version": "0.1.1", "game_version": "v0.86", "zip": "plant-vs-plant-desktop-v0.86.zip"});
+        let old = parse_desktop_update(&release, &old_meta, "0.1.0", "v0.86").unwrap();
+        assert!(!old.available);
+        assert_eq!(old.reason, "no_manifest");
     }
 
     #[test]
@@ -1194,17 +1310,18 @@ mod tests {
         let release = json!({
             "tag_name": "v0.86",
             "assets": [
-                {"name": "plant-vs-plant-desktop-v0.86.zip", "browser_download_url": "https://evil.example/x.zip"}
+                {"name": "plant-vs-plant-shell-0.1.1.zip", "browser_download_url": "https://evil.example/x.zip"}
             ]
         });
         let meta = json!({
             "shell_version": "0.1.1",
-            "zip": "plant-vs-plant-desktop-v0.86.zip"
+            "shell_zip": "plant-vs-plant-shell-0.1.1.zip",
+            "shell_sha256": "a".repeat(64)
         });
         assert!(parse_desktop_update(&release, &meta, "0.1.0", "v0.86").is_err());
-        let bad_zip = json!({"shell_version": "0.1.1", "zip": "../evil.zip"});
+        let bad_zip = json!({"shell_version": "0.1.1", "shell_zip": "../evil.zip", "shell_sha256": "a".repeat(64)});
         assert!(parse_desktop_update(&release, &bad_zip, "0.1.0", "v0.86").is_err());
-        let bad_sha = json!({"shell_version": "0.1.1", "zip": "plant-vs-plant-desktop-v0.86.zip", "sha256": "zz"});
+        let bad_sha = json!({"shell_version": "0.1.1", "shell_zip": "plant-vs-plant-shell-0.1.1.zip", "shell_sha256": "zz"});
         assert!(parse_desktop_update(&release, &bad_sha, "0.1.0", "v0.86").is_err());
     }
 
@@ -1219,9 +1336,12 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let d = download_and_stage(&tmp, &info).expect("download and stage should succeed");
-        assert!(d.stage_content.join("pvp-desktop.exe").is_file());
-        assert!(d.stage_content.join("VERSION").is_file());
-        assert!(d.stage_content.join("src").join("webui.py").is_file());
+        assert!(d.stage_content.join(SHELL_EXE_NAME).is_file());
+        assert_eq!(
+            fs::read_dir(&d.stage_content).unwrap().count(),
+            1,
+            "壳更新包解压后只能有 exe"
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

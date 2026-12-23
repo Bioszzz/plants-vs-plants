@@ -110,6 +110,31 @@ h2:first-child{margin-top:4px}
 .entry b{display:block;font-size:14px;color:var(--text-strong)}
 .entry small{display:block;font-size:11px;color:var(--muted);margin-top:3px;line-height:1.45}
 .entry .arr{font-size:20px;color:var(--muted)}
+.modal-mask{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.5);
+  display:none;align-items:center;justify-content:center;padding:18px}
+.modal-mask.show{display:flex}
+.modal{width:440px;max-width:100%;max-height:82vh;display:flex;flex-direction:column;
+  background:var(--panel);border:1px solid var(--border-strong);border-radius:14px;
+  box-shadow:0 12px 34px rgba(0,0,0,.42);overflow:hidden}
+.modal-head{display:flex;align-items:center;gap:10px;padding:12px 14px;
+  border-bottom:1px solid var(--border);flex:none}
+.modal-head h3{flex:1;margin:0;font-size:15px;color:var(--text-strong)}
+.modal-body{flex:1;overflow-y:auto;padding:14px;min-height:0}
+.modal-status{font-size:15px;font-weight:700;line-height:1.4;color:var(--text-strong)}
+.modal-status.ok{color:#3fb950}
+.modal-status.err{color:#f85149}
+.modal-status.loading{color:var(--muted)}
+.modal-status.info{color:var(--accent)}
+.modal-ver{margin-top:6px;font-size:13px;color:var(--text);font-variant-numeric:tabular-nums}
+.modal-ver:empty,.modal-detail:empty{display:none}
+.modal-detail{margin-top:8px;font-size:12px;line-height:1.55;color:var(--muted);word-break:break-word}
+.modal-notes{margin-top:10px;padding:10px 11px;border:1px solid var(--border);border-radius:9px;
+  background:var(--bg);font-size:12px;line-height:1.55;color:var(--text);white-space:pre-wrap;
+  word-break:break-word;max-height:230px;overflow-y:auto}
+.modal-notes:empty{display:none}
+.modal-actions{display:flex;justify-content:flex-end;gap:8px;padding:11px 14px;
+  border-top:1px solid var(--border);flex:none}
+.modal-actions .btn{min-width:86px;text-align:center}
 </style>
 </head>
 <body>
@@ -146,7 +171,7 @@ h2:first-child{margin-top:4px}
     <div class="card">
       <div class="row sep">
         <div class="nm">更新通道
-          <div class="hint">稳定版只收正式版；测试版可收测试版和正式版。切到测试版后会立即按新通道检查。</div>
+          <div class="hint">稳定版只收正式版；测试版可收测试版和正式版。切换只保存偏好，下次检查时按新通道判断。</div>
           <div class="hint" id="upd-channel-note">正在读取当前通道…</div>
         </div>
         <div class="seg" role="group" aria-label="更新通道">
@@ -156,13 +181,16 @@ h2:first-child{margin-top:4px}
       </div>
       <div class="row"><div class="nm">植物斗争 · 桌面壳
         <div class="hint">桌面壳 {{SHELL_VER}} · 游戏 {{GAME_VER}}</div>
-        <div class="hint" id="upd-status">正在检查桌面壳更新…</div>
-        <div class="hint notes" id="upd-notes" style="display:none"></div>
+        <div class="hint">只下载并替换 <b>pvp-desktop.exe</b>（约几百 KB，不重下游戏本体），重启后生效。</div>
         </div>
-        <button class="btn" type="button" id="upd-check" data-action="check-update">检查更新</button>
+        <button class="btn" type="button" id="upd-check" data-action="open-shell-update">检查桌面壳更新</button>
       </div>
-      <button class="btn block primary" type="button" id="upd-install" data-action="install-update" style="display:none">下载更新</button>
-      <div class="hint">桌面壳更新会下载整包（游戏本体 + 桌面壳），重启后生效；游戏本体也可以在「客户端」标签页里单独更新。</div>
+      <div class="row sep"><div class="nm">游戏本体
+        <div class="hint">游戏 {{GAME_VER}} · 优先用增量补丁，匹配不到才回退完整包</div>
+        </div>
+        <button class="btn" type="button" id="body-check" data-action="open-body-update">检查本体更新</button>
+      </div>
+      <div class="hint">两个更新共用上面的通道；检查、下载和结果都显示在浮窗里，同一时间只开一个。游戏本体更新完成后，重启正在运行的服务 / 刷新页面才生效。</div>
     </div>
 
     <button class="entry" data-action="advanced">
@@ -232,6 +260,24 @@ h2:first-child{margin-top:4px}
   </div>
   <div class="foot">
     <button class="btn primary" data-action="close">完成</button>
+  </div>
+</div>
+<div class="modal-mask" id="upd-modal" aria-hidden="true">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="upd-modal-title">
+    <div class="modal-head">
+      <h3 id="upd-modal-title">检查更新</h3>
+      <button class="x" type="button" id="upd-modal-x" title="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-status loading" id="upd-modal-status">正在检查更新…</div>
+      <div class="modal-ver" id="upd-modal-ver"></div>
+      <div class="modal-detail" id="upd-modal-detail"></div>
+      <div class="modal-notes" id="upd-modal-notes"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" type="button" id="upd-modal-secondary" style="display:none"></button>
+      <button class="btn primary" type="button" id="upd-modal-primary">关闭</button>
+    </div>
   </div>
 </div>
 <!-- 交互逻辑由 src/shell.js 注入（WebView2 的 NavigateToString 不执行内联 script） -->

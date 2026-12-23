@@ -217,9 +217,11 @@ enum UserEvent {
     Seats { key: String, busy: bool, seats: Vec<SeatInfo> },
     UpdateChecked(Result<update::DesktopUpdate, String>),
     UpdateDownloaded(Result<update::DownloadedUpdate, String>),
+    BodyChecked(Result<update::BodyUpdateInfo, String>),
+    BodyInstalled(Result<update::BodyInstallResult, String>),
 }
 
-/// 设置页「关于与更新」里的状态机。
+/// 设置页「关于与更新」里的桌面壳状态机。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UpdateUiState {
     Idle,
@@ -228,6 +230,25 @@ enum UpdateUiState {
     Available,
     Downloading,
     Ready,
+    JustUpdated,
+    Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpdateModalMode {
+    Shell,
+    Body,
+}
+
+/// 设置页「关于与更新」里的游戏本体状态机。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyUiState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Updating,
+    Done,
     Error,
 }
 
@@ -670,11 +691,19 @@ struct App {
     last_content_wh: (f64, f64),
     last_maximized: bool,
     proxy: EventLoopProxy<UserEvent>,
-    /// 桌面壳自动更新（设置页与启动时共用）
+    /// 桌面壳自动更新
     update_state: UpdateUiState,
     update_err: String,
     update_info: Option<update::DesktopUpdate>,
     update_downloaded: Option<update::DownloadedUpdate>,
+    /// 游戏本体更新（复用 Python 更新器：优先增量补丁）
+    body_state: BodyUiState,
+    body_err: String,
+    body_info: Option<update::BodyUpdateInfo>,
+    body_done: Option<update::BodyInstallResult>,
+    update_modal: Option<UpdateModalMode>,
+    channel_switched: bool,
+    shell_success: Option<(String, String)>,
 }
 
 /// 标签栏占窗口顶部 38 逻辑像素
@@ -881,133 +910,246 @@ impl App {
         }
     }
 
-    // ------------------------------------------------ 桌面壳自动更新
+// ------------------------------------------------ 桌面壳 / 游戏本体更新（统一浮窗）
+    fn body_active(&self) -> bool {
+        matches!(self.body_state, BodyUiState::Checking | BodyUiState::Updating)
+    }
+
+    fn update_modal_json(&self, game: &str) -> serde_json::Value {
+        let Some(mode) = self.update_modal else {
+            return serde_json::json!({"open": false});
+        };
+        let shell = SHELL_VERSION;
+        let mut title = "";
+        let mut status = "";
+        let mut kind = "info";
+        let mut version_text = String::new();
+        let mut detail = String::new();
+        let mut notes = String::new();
+        let mut primary: Option<(&str, &str)> = None;
+        let mut secondary: Option<(&str, &str)> = None;
+        let mut closable = true;
+
+        match mode {
+            UpdateModalMode::Shell => {
+                title = "检查桌面壳更新";
+                version_text = format!("桌面壳 {}", shell);
+                match self.update_state {
+                    UpdateUiState::Idle => {
+                        status = "准备检查…";
+                        kind = "loading";
+                        primary = Some(("cancel", "取消"));
+                    }
+                    UpdateUiState::Checking => {
+                        status = "正在检查更新…";
+                        kind = "loading";
+                        primary = Some(("cancel", "取消"));
+                    }
+                    UpdateUiState::UpToDate => {
+                        status = "已是最新版本";
+                        kind = "ok";
+                        if let Some(i) = self.update_info.as_ref() {
+                            match i.reason.as_str() {
+                                "newer_local_shell" => {
+                                    detail = format!(
+                                        "当前桌面壳 {} 比发行版页的 {} 新，保持现状。",
+                                        shell, i.shell_version
+                                    );
+                                }
+                                "no_release" => {
+                                    status = "当前通道没有可用发行版";
+                                    kind = "info";
+                                }
+                                "no_manifest" => {
+                                    status = "没有可用的桌面壳更新包";
+                                    kind = "info";
+                                    detail = "当前发行版没有独立的桌面壳更新包，保持当前桌面壳；游戏本体可用「检查本体更新」。".to_string();
+                                }
+                                "body_only" => {
+                                    detail = format!(
+                                        "游戏本体有新版（{} → {}），请用「检查本体更新」。",
+                                        game, i.game_version
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        primary = Some(("close", "关闭"));
+                    }
+                    UpdateUiState::Available => {
+                        status = "发现新版本";
+                        kind = "info";
+                        if let Some(i) = self.update_info.as_ref() {
+                            version_text = format!("桌面壳 {} → {}", shell, i.shell_version);
+                            notes = i.notes.clone();
+                        }
+                        primary = Some(("update", "立即更新"));
+                        secondary = Some(("later", "稍后"));
+                    }
+                    UpdateUiState::Downloading => {
+                        status = "正在下载并校验…";
+                        kind = "loading";
+                        if let Some(i) = self.update_info.as_ref() {
+                            version_text = format!("桌面壳 {} → {}", shell, i.shell_version);
+                            notes = i.notes.clone();
+                        }
+                        closable = false;
+                    }
+                    UpdateUiState::Ready => {
+                        status = "更新包已就绪";
+                        kind = "ok";
+                        if let Some(i) = self.update_info.as_ref() {
+                            version_text = format!("桌面壳 {} → {}", shell, i.shell_version);
+                            notes = i.notes.clone();
+                        }
+                        detail = "只替换 pvp-desktop.exe，重启桌面壳后生效。".to_string();
+                        primary = Some(("apply", "重启并更新"));
+                        secondary = Some(("later", "稍后"));
+                    }
+                    UpdateUiState::JustUpdated => {
+                        status = "桌面壳已更新成功";
+                        kind = "ok";
+                        if let Some((from, to)) = self.shell_success.as_ref() {
+                            version_text = format!("桌面壳 {} → {}", from, to);
+                        }
+                        primary = Some(("close", "知道了"));
+                    }
+                    UpdateUiState::Error => {
+                        status = "更新失败";
+                        kind = "err";
+                        detail = self.update_err.clone();
+                        primary = Some(("retry", "重试"));
+                        secondary = Some(("close", "关闭"));
+                    }
+                }
+            }
+            UpdateModalMode::Body => {
+                title = "检查本体更新";
+                version_text = format!("游戏 {}", game);
+                match self.body_state {
+                    BodyUiState::Idle => {
+                        status = "准备检查…";
+                        kind = "loading";
+                        primary = Some(("cancel", "取消"));
+                    }
+                    BodyUiState::Checking => {
+                        status = "正在检查更新…";
+                        kind = "loading";
+                        primary = Some(("cancel", "取消"));
+                    }
+                    BodyUiState::UpToDate => {
+                        status = "已是最新版本";
+                        kind = "ok";
+                        primary = Some(("close", "关闭"));
+                    }
+                    BodyUiState::Available => {
+                        status = "发现新版本";
+                        kind = "info";
+                        if let Some(i) = self.body_info.as_ref() {
+                            version_text = format!("游戏 {} → {}", game, i.latest);
+                            notes = i.notes.clone();
+                            if i.can_update {
+                                let sz = if i.size > 0 {
+                                    format!("，完整包约 {} KB", (i.size + 1023) / 1024)
+                                } else {
+                                    String::new()
+                                };
+                                detail = format!(
+                                    "优先使用增量补丁，匹配不到才回退完整包{}。",
+                                    sz
+                                );
+                                primary = Some(("update", "立即更新"));
+                                secondary = Some(("later", "稍后"));
+                            } else {
+                                detail = "当前发行版没有可下载的更新包。".to_string();
+                                primary = Some(("close", "关闭"));
+                            }
+                        } else {
+                            primary = Some(("close", "关闭"));
+                        }
+                    }
+                    BodyUiState::Updating => {
+                        status = "正在更新游戏本体…";
+                        kind = "loading";
+                        if let Some(i) = self.body_info.as_ref() {
+                            version_text = format!("游戏 {} → {}", game, i.latest);
+                            notes = i.notes.clone();
+                        }
+                        closable = false;
+                    }
+                    BodyUiState::Done => {
+                        status = "更新成功";
+                        kind = "ok";
+                        if let Some(r) = self.body_done.as_ref() {
+                            version_text = format!("游戏 {} → {}", r.from, r.to);
+                            let via = if r.via == "patch" { "增量补丁" } else { "完整包" };
+                            let fb = if r.fallback {
+                                if r.patch_err.is_empty() {
+                                    "（增量补丁不可用，已回退完整包）".to_string()
+                                } else {
+                                    let pe: String = r.patch_err.chars().take(90).collect();
+                                    format!("（增量补丁不可用，已回退完整包：{}）", pe)
+                                }
+                            } else {
+                                String::new()
+                            };
+                            detail = format!(
+                                "方式：{}{}；覆盖 {} 个文件。请重启正在运行的服务 / 刷新页面后生效。",
+                                via, fb, r.files
+                            );
+                        }
+                        primary = Some(("close", "知道了"));
+                    }
+                    BodyUiState::Error => {
+                        status = "更新失败";
+                        kind = "err";
+                        if let Some(i) = self.body_info.as_ref() {
+                            version_text = format!("游戏 {} → {}", game, i.latest);
+                        }
+                        detail = self.body_err.clone();
+                        primary = Some(("retry", "重试"));
+                        secondary = Some(("close", "关闭"));
+                    }
+                }
+            }
+        }
+
+        let action_json = |a: Option<(&str, &str)>| match a {
+            Some((action, label)) => serde_json::json!({"action": action, "label": label}),
+            None => serde_json::Value::Null,
+        };
+        serde_json::json!({
+            "open": true,
+            "title": title,
+            "status_text": status,
+            "status_kind": kind,
+            "version_text": version_text,
+            "detail": detail,
+            "notes": notes,
+            "primary": action_json(primary),
+            "secondary": action_json(secondary),
+            "closable": closable,
+        })
+    }
+
     fn update_view_json(&self) -> serde_json::Value {
-        let shell = SHELL_VERSION.to_string();
         let game = game_version(&self.root);
         let pref = update::read_channel_pref(&self.root);
         let channel = update::effective_channel(&game, &pref).unwrap_or("");
-        let channel_locked = matches!(
-            self.update_state,
-            UpdateUiState::Checking | UpdateUiState::Downloading
-        );
-        let info = self.update_info.as_ref();
-        let latest_shell = info.map(|i| i.shell_version.clone()).unwrap_or_default();
-        let latest_game = info.map(|i| i.game_version.clone()).unwrap_or_default();
-        let notes = info.map(|i| i.notes.clone()).unwrap_or_default();
-        let mut message = String::new();
-        let mut action = "none";
-        let mut action_label = "";
-        let mut check_label = "检查更新";
-        let mut check_disabled = false;
-        match self.update_state {
-            UpdateUiState::Idle => {
-                message = "启动时会自动检查；也可以点右侧「检查更新」。".to_string();
-            }
-            UpdateUiState::Checking => {
-                message = "正在检查桌面壳更新…".to_string();
-                check_label = "检查中…";
-                check_disabled = true;
-            }
-            UpdateUiState::UpToDate => {
-                match info {
-                    Some(i) if i.reason == "newer_local_shell" => {
-                        message = format!(
-                            "当前桌面壳 {} 比发行版页的 {} 新，保持现状。",
-                            shell, i.shell_version
-                        );
-                    }
-                    Some(i) if i.reason == "no_release" => {
-                        message = "当前更新通道还没有可用发行版，保持当前版本。".to_string();
-                    }
-                    Some(i) if i.reason == "no_manifest" => {
-                        message = "当前发行版没有独立的桌面壳更新包，保持当前桌面壳；游戏本体仍可在「客户端」里更新。"
-                            .to_string();
-                    }
-                    Some(_) => {
-                        message = format!("已是最新：桌面壳 {} · 游戏 {}", shell, game);
-                    }
-                    None => {
-                        message = "已是最新，不用更新。".to_string();
-                    }
-                }
-            }
-            UpdateUiState::Available => {
-                if let Some(i) = info {
-                    if i.reason == "new_shell" {
-                        message = format!(
-                            "发现桌面壳新版本：{} → {}（游戏 {}）",
-                            shell, i.shell_version, i.game_version
-                        );
-                    } else {
-                        message = format!(
-                            "发现新版本：游戏 {} → {}（桌面壳 {}）",
-                            game, i.game_version, i.shell_version
-                        );
-                    }
-                }
-                action = "download";
-                action_label = "下载更新";
-                check_label = "重新检查";
-            }
-            UpdateUiState::Downloading => {
-                message = "正在下载并校验更新…".to_string();
-                check_label = "下载中…";
-                check_disabled = true;
-            }
-            UpdateUiState::Ready => {
-                message = format!(
-                    "更新已下载（桌面壳 {} · 游戏 {}），点下方按钮重启并生效。",
-                    latest_shell, latest_game
-                );
-                action = "apply";
-                action_label = "重启并更新";
-                check_label = "更新待安装";
-                check_disabled = true;
-            }
-            UpdateUiState::Error => {
-                if self.update_downloaded.is_some() {
-                    message = format!("安装准备失败：{}", self.update_err);
-                    action = "apply";
-                    action_label = "重试更新";
-                } else if info.is_some() {
-                    message = format!("下载更新失败：{}", self.update_err);
-                    action = "download";
-                    action_label = "重试下载";
-                } else {
-                    message = format!("检查更新失败：{}", self.update_err);
-                }
-                check_label = "重新检查";
-            }
-        }
         serde_json::json!({
-            "state": match self.update_state {
-                UpdateUiState::Idle => "idle",
-                UpdateUiState::Checking => "checking",
-                UpdateUiState::UpToDate => "uptodate",
-                UpdateUiState::Available => "available",
-                UpdateUiState::Downloading => "downloading",
-                UpdateUiState::Ready => "ready",
-                UpdateUiState::Error => "error",
-            },
-            "message": message,
-            "notes": notes,
-            "shell_version": shell,
+            "shell_version": SHELL_VERSION,
             "game_version": game,
-            "latest_shell": latest_shell,
-            "latest_game": latest_game,
-            "action": action,
-            "action_label": action_label,
-            "check_label": check_label,
-            "check_disabled": check_disabled,
             "channel": channel,
             "channel_pref": pref,
-            "channel_locked": channel_locked,
+            "channel_switched": self.channel_switched,
+            "channel_locked": self.update_modal.is_some()
+                || matches!(self.update_state, UpdateUiState::Checking | UpdateUiState::Downloading)
+                || matches!(self.body_state, BodyUiState::Checking | BodyUiState::Updating),
+            "modal": self.update_modal_json(&game),
         })
     }
 
     fn push_update_state(&self) {
-        // 同皮肤/首页：只推给可见的 WebView，隐藏时等 open_settings 再补。
         if !self.settings_open {
             return;
         }
@@ -1019,22 +1161,86 @@ impl App {
         let _ = self.settings_wv.evaluate_script(&js);
     }
 
-    fn start_update_check(&mut self, auto: bool) {
-        if matches!(
-            self.update_state,
-            UpdateUiState::Checking | UpdateUiState::Downloading | UpdateUiState::Ready
-        ) {
+    fn open_shell_update(&mut self) {
+        if self.update_modal.is_some() || self.body_active() {
             return;
         }
+        self.update_modal = Some(UpdateModalMode::Shell);
+        if matches!(
+            self.update_state,
+            UpdateUiState::Ready | UpdateUiState::JustUpdated
+        ) {
+            self.push_update_state();
+        } else {
+            self.start_update_check(false);
+        }
+    }
+
+    fn open_body_update(&mut self) {
+        if self.update_modal.is_some()
+            || matches!(
+                self.update_state,
+                UpdateUiState::Checking | UpdateUiState::Downloading
+            )
+        {
+            return;
+        }
+        self.update_modal = Some(UpdateModalMode::Body);
+        self.start_body_check(false);
+    }
+
+    fn close_update_modal(&mut self) {
+        let Some(mode) = self.update_modal else {
+            return;
+        };
+        match mode {
+            UpdateModalMode::Shell => {
+                if matches!(
+                    self.update_state,
+                    UpdateUiState::Downloading
+                ) {
+                    return;
+                }
+                if self.update_state != UpdateUiState::Ready {
+                    self.update_state = UpdateUiState::Idle;
+                    self.update_err.clear();
+                    self.update_info = None;
+                    self.update_downloaded = None;
+                    self.shell_success = None;
+                }
+            }
+            UpdateModalMode::Body => {
+                if self.body_state == BodyUiState::Updating {
+                    return;
+                }
+                self.body_state = BodyUiState::Idle;
+                self.body_err.clear();
+                self.body_info = None;
+                self.body_done = None;
+            }
+        }
+        self.update_modal = None;
+        self.push_update_state();
+    }
+
+    fn start_update_check(&mut self, _auto: bool) {
+        if self.update_modal != Some(UpdateModalMode::Shell) {
+            return;
+        }
+        if self.update_state == UpdateUiState::Checking
+            || matches!(
+                self.update_state,
+                UpdateUiState::Downloading | UpdateUiState::Ready
+            )
+        {
+            return;
+        }
+        self.channel_switched = false;
         self.update_state = UpdateUiState::Checking;
         self.update_err.clear();
         self.update_info = None;
         self.update_downloaded = None;
-        self.log(if auto {
-            "update_auto_check"
-        } else {
-            "update_check"
-        });
+        self.log("update_check");
         self.push_update_state();
         let proxy = self.proxy.clone();
         let shell = SHELL_VERSION.to_string();
@@ -1046,11 +1252,39 @@ impl App {
         });
     }
 
+    fn start_body_check(&mut self, _auto: bool) {
+        if self.update_modal != Some(UpdateModalMode::Body) {
+            return;
+        }
+        if self.body_state == BodyUiState::Checking
+            || self.body_state == BodyUiState::Updating
+        {
+            return;
+        }
+        self.channel_switched = false;
+        self.body_state = BodyUiState::Checking;
+        self.body_err.clear();
+        self.body_info = None;
+        self.body_done = None;
+        self.log("body_update_check");
+        self.push_update_state();
+        let proxy = self.proxy.clone();
+        let root = self.root.clone();
+        let python = find_python();
+        std::thread::spawn(move || {
+            let res = update::body_check(&root, &python);
+            let _ = proxy.send_event(UserEvent::BodyChecked(res));
+        });
+    }
+
     fn set_update_channel(&mut self, ch: &str) {
-        if matches!(
-            self.update_state,
-            UpdateUiState::Checking | UpdateUiState::Downloading
-        ) {
+        if self.update_modal.is_some()
+            || matches!(
+                self.update_state,
+                UpdateUiState::Checking | UpdateUiState::Downloading
+            )
+            || matches!(self.body_state, BodyUiState::Checking | BodyUiState::Updating)
+        {
             return;
         }
         let ch = ch.trim().to_lowercase();
@@ -1062,22 +1296,30 @@ impl App {
                 "update_channel_write_failed {}",
                 e.replace(['\r', '\n'], " ")
             ));
-            self.update_state = UpdateUiState::Error;
-            self.update_err = e;
-            self.push_update_state();
             return;
         }
         self.log(&format!("update_channel_set {}", ch));
-        // 切通道就丢掉旧通道已下载的包，立即按新通道重新检查。
+        // 只保存偏好并清掉旧结果/旧下载包，绝不自动检查、下载或弹窗。
+        self.update_state = UpdateUiState::Idle;
+        self.update_err.clear();
         self.update_info = None;
         self.update_downloaded = None;
-        self.update_err.clear();
-        self.update_state = UpdateUiState::Idle;
+        self.body_state = BodyUiState::Idle;
+        self.body_err.clear();
+        self.body_info = None;
+        self.body_done = None;
+        self.shell_success = None;
+        self.update_modal = None;
+        self.channel_switched = true;
         self.push_update_state();
-        self.start_update_check(false);
     }
 
     fn on_update_checked(&mut self, res: Result<update::DesktopUpdate, String>) {
+        if self.update_state != UpdateUiState::Checking
+            || self.update_modal != Some(UpdateModalMode::Shell)
+        {
+            return;
+        }
         match res {
             Ok(info) => {
                 self.log(&format!(
@@ -1106,10 +1348,12 @@ impl App {
     }
 
     fn start_update_download(&mut self) {
-        if matches!(
-            self.update_state,
-            UpdateUiState::Checking | UpdateUiState::Downloading | UpdateUiState::Ready
-        ) {
+        if self.update_modal != Some(UpdateModalMode::Shell)
+            || !matches!(
+                self.update_state,
+                UpdateUiState::Available | UpdateUiState::Error
+            )
+        {
             return;
         }
         let Some(info) = self.update_info.clone() else {
@@ -1119,7 +1363,10 @@ impl App {
         self.update_state = UpdateUiState::Downloading;
         self.update_err.clear();
         self.update_downloaded = None;
-        self.log(&format!("update_download_start zip={}", info.zip_name));
+        self.log(&format!(
+            "update_download_start shell_zip={}",
+            info.shell_zip_name
+        ));
         self.push_update_state();
         let proxy = self.proxy.clone();
         let root = self.root.clone();
@@ -1130,6 +1377,11 @@ impl App {
     }
 
     fn on_update_downloaded(&mut self, res: Result<update::DownloadedUpdate, String>) {
+        if self.update_state != UpdateUiState::Downloading
+            || self.update_modal != Some(UpdateModalMode::Shell)
+        {
+            return;
+        }
         match res {
             Ok(d) => {
                 self.log("update_downloaded_ok");
@@ -1149,31 +1401,99 @@ impl App {
         self.push_update_state();
     }
 
-    /// 设置页安装按钮的统一入口；返回 true 表示将退出主进程交给替换脚本。
-    fn on_update_action(&mut self) -> bool {
-        match self.update_state {
-            UpdateUiState::Ready => self.apply_update(),
-            UpdateUiState::Available => {
-                self.start_update_download();
-                false
-            }
-            UpdateUiState::Error => {
-                if self.update_downloaded.is_some() {
-                    self.apply_update()
-                } else if self.update_info.is_some() {
-                    self.start_update_download();
-                    false
-                } else {
-                    self.start_update_check(false);
-                    false
-                }
-            }
-            UpdateUiState::Idle | UpdateUiState::UpToDate => {
-                self.start_update_check(false);
-                false
-            }
-            UpdateUiState::Checking | UpdateUiState::Downloading => false,
+    fn start_body_update(&mut self) {
+        if self.update_modal != Some(UpdateModalMode::Body)
+            || !matches!(
+                self.body_state,
+                BodyUiState::Available | BodyUiState::Error
+            )
+        {
+            return;
         }
+        let Some(info) = self.body_info.clone() else {
+            self.start_body_check(false);
+            return;
+        };
+        if !info.can_update {
+            return;
+        }
+        self.body_state = BodyUiState::Updating;
+        self.body_err.clear();
+        self.body_done = None;
+        self.log(&format!(
+            "body_update_start {}->{}",
+            info.version, info.latest
+        ));
+        self.push_update_state();
+        let proxy = self.proxy.clone();
+        let root = self.root.clone();
+        let python = find_python();
+        std::thread::spawn(move || {
+            let res = update::body_install(&root, &python);
+            let _ = proxy.send_event(UserEvent::BodyInstalled(res));
+        });
+    }
+
+    fn on_body_checked(&mut self, res: Result<update::BodyUpdateInfo, String>) {
+        if self.body_state != BodyUiState::Checking
+            || self.update_modal != Some(UpdateModalMode::Body)
+        {
+            return;
+        }
+        match res {
+            Ok(info) => {
+                self.log(&format!(
+                    "body_update_checked version={} latest={} has_update={} can_update={} channel={}",
+                    info.version, info.latest, info.has_update, info.can_update, info.channel
+                ));
+                self.body_state = if info.has_update {
+                    BodyUiState::Available
+                } else {
+                    BodyUiState::UpToDate
+                };
+                self.body_info = Some(info);
+                self.body_done = None;
+                self.body_err.clear();
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "body_update_check_failed {}",
+                    e.replace(['\r', '\n'], " ")
+                ));
+                self.body_state = BodyUiState::Error;
+                self.body_err = e;
+            }
+        }
+        self.push_update_state();
+    }
+
+    fn on_body_installed(&mut self, res: Result<update::BodyInstallResult, String>) {
+        if self.body_state != BodyUiState::Updating
+            || self.update_modal != Some(UpdateModalMode::Body)
+        {
+            return;
+        }
+        match res {
+            Ok(r) => {
+                self.log(&format!(
+                    "body_update_done {}->{} via={} fallback={} files={} backup_files={} backup={}",
+                    r.from, r.to, r.via, r.fallback, r.files, r.backup_files, r.backup
+                ));
+                self.body_state = BodyUiState::Done;
+                self.body_done = Some(r);
+                self.body_info = None;
+                self.body_err.clear();
+            }
+            Err(e) => {
+                self.log(&format!(
+                    "body_update_failed {}",
+                    e.replace(['\r', '\n'], " ")
+                ));
+                self.body_state = BodyUiState::Error;
+                self.body_err = e;
+            }
+        }
+        self.push_update_state();
     }
 
     fn apply_update(&mut self) -> bool {
@@ -1181,6 +1501,17 @@ impl App {
             self.start_update_check(false);
             return false;
         };
+        let target = self
+            .update_info
+            .as_ref()
+            .map(|i| i.shell_version.clone())
+            .unwrap_or_else(|| SHELL_VERSION.to_string());
+        let marker = self
+            .root
+            .join(".cache")
+            .join("desktop-update-pending.txt");
+        let _ = std::fs::create_dir_all(self.root.join(".cache"));
+        let _ = std::fs::write(&marker, format!("{}\n{}\n", SHELL_VERSION, target));
         match update::spawn_apply(&self.root, &d) {
             Ok(()) => {
                 self.log("update_apply_scheduled");
@@ -1188,6 +1519,7 @@ impl App {
                 true
             }
             Err(e) => {
+                let _ = std::fs::remove_file(&marker);
                 self.log(&format!(
                     "update_apply_failed {}",
                     e.replace(['\r', '\n'], " ")
@@ -1200,6 +1532,71 @@ impl App {
         }
     }
 
+    /// 浮窗按钮统一入口；返回 true 表示需要退出主进程交给替换脚本。
+    fn on_modal_action(&mut self, action: &str) -> bool {
+        let Some(mode) = self.update_modal else {
+            return false;
+        };
+        match action {
+            "cancel" => {
+                self.close_update_modal();
+                false
+            }
+            "close" => {
+                self.close_update_modal();
+                false
+            }
+            "later" => {
+                self.close_update_modal();
+                false
+            }
+            "update" => {
+                match mode {
+                    UpdateModalMode::Shell => self.start_update_download(),
+                    UpdateModalMode::Body => self.start_body_update(),
+                }
+                false
+            }
+            "apply" => {
+                if mode == UpdateModalMode::Shell && self.update_state == UpdateUiState::Ready {
+                    self.apply_update()
+                } else {
+                    false
+                }
+            }
+            "retry" => {
+                match mode {
+                    UpdateModalMode::Shell => {
+                        if self.update_state == UpdateUiState::Error {
+                            if self.update_downloaded.is_some() {
+                                return self.apply_update();
+                            } else if self.update_info.is_some() {
+                                self.start_update_download();
+                            } else {
+                                self.start_update_check(false);
+                            }
+                        }
+                    }
+                    UpdateModalMode::Body => {
+                        if self.body_state == BodyUiState::Error {
+                            let can = self
+                                .body_info
+                                .as_ref()
+                                .map(|i| i.can_update)
+                                .unwrap_or(false);
+                            if can {
+                                self.start_body_update();
+                            } else {
+                                self.start_body_check(false);
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
     fn open_settings(&mut self) {
         if self.settings_open {
             return;
@@ -1766,6 +2163,20 @@ impl App {
 
 // ------------------------------------------------------------------ main
 
+fn take_shell_success_marker(root: &Path) -> Option<(String, String)> {
+    let path = root.join(".cache").join("desktop-update-pending.txt");
+    let s = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let mut lines = s.lines().map(str::trim);
+    let from = lines.next()?.to_string();
+    let to = lines.next()?.to_string();
+    if !from.is_empty() && to == SHELL_VERSION {
+        Some((from, to))
+    } else {
+        None
+    }
+}
+
 fn main() -> wry::Result<()> {
     let mut root_arg: Option<PathBuf> = None;
     let mut start_entry: Option<Entry> = None;
@@ -1899,6 +2310,13 @@ fn main() -> wry::Result<()> {
         update_err: String::new(),
         update_info: None,
         update_downloaded: None,
+        body_state: BodyUiState::Idle,
+        body_err: String::new(),
+        body_info: None,
+        body_done: None,
+        update_modal: None,
+        channel_switched: false,
+        shell_success: None,
     };
     app.relayout();
     app.render_tabs();
@@ -1906,7 +2324,13 @@ fn main() -> wry::Result<()> {
     if let Some(e) = start_entry {
         app.open_entry(e);
     }
-    app.start_update_check(true);
+    if let Some((from, to)) = take_shell_success_marker(&app.root) {
+        app.log(&format!("shell_update_success {}->{}", from, to));
+        app.update_state = UpdateUiState::JustUpdated;
+        app.shell_success = Some((from, to));
+        app.update_modal = Some(UpdateModalMode::Shell);
+        app.open_settings();
+    }
 
     event_loop.run(move |event, _, control_flow| {
         // 有启动中/运行中的实例才需要定时醒来（检查子进程有没有自己退出）
@@ -1969,10 +2393,14 @@ fn main() -> wry::Result<()> {
                             }
                         } else if let Some(t) = msg.strip_prefix("settings:channel:") {
                             app.set_update_channel(t);
-                        } else if msg == "settings:check-update" {
-                            app.start_update_check(false);
-                        } else if msg == "settings:install-update" {
-                            if app.on_update_action() {
+                        } else if msg == "settings:state" {
+                            app.push_update_state();
+                        } else if msg == "settings:open-shell-update" {
+                            app.open_shell_update();
+                        } else if msg == "settings:open-body-update" {
+                            app.open_body_update();
+                        } else if let Some(t) = msg.strip_prefix("settings:modal:") {
+                            if app.on_modal_action(t) {
                                 *control_flow = ControlFlow::Exit;
                             }
                         } else if msg == "settings:exit" {
@@ -2073,6 +2501,14 @@ fn main() -> wry::Result<()> {
 
                 UserEvent::UpdateDownloaded(res) => {
                     app.on_update_downloaded(res);
+                }
+
+                UserEvent::BodyChecked(res) => {
+                    app.on_body_checked(res);
+                }
+
+                UserEvent::BodyInstalled(res) => {
+                    app.on_body_installed(res);
                 }
             },
 
