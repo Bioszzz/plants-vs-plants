@@ -1,6 +1,6 @@
 [package]
 name = "pvp-desktop"
-version = "0.1.5-test.4"
+version = "0.1.5-test.5"
 edition = "2021"
 
 [dependencies]
