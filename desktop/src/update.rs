@@ -41,6 +41,9 @@ pub struct DesktopUpdate {
     pub shell_zip_size: u64,
     pub shell_sha256: String,
     pub notes: String,
+    pub commit: String,
+    pub commit_subject: String,
+    pub download_size: u64,
     pub available: bool,
     /// new_shell / body_only / latest / newer_local_shell / no_release / no_manifest
     pub reason: String,
@@ -64,8 +67,11 @@ pub struct BodyUpdateInfo {
     pub latest: String,
     pub channel: String,
     pub notes: String,
+    pub commit: String,
+    pub commit_subject: String,
     pub can_update: bool,
     pub size: u64,
+    pub download_size: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -338,6 +344,22 @@ pub fn parse_desktop_update(
         .chars()
         .take(600)
         .collect();
+    let commit = meta
+        .get("commit")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(40)
+        .collect::<String>();
+    let commit_subject = meta
+        .get("commit_subject")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
     let shell_zip_name = meta
         .get("shell_zip")
         .and_then(|v| v.as_str())
@@ -449,6 +471,9 @@ pub fn parse_desktop_update(
         shell_zip_size,
         shell_sha256,
         notes,
+        commit,
+        commit_subject,
+        download_size: shell_zip_size,
         available,
         reason,
         shell_manifest,
@@ -506,6 +531,32 @@ fn curl_json(url: &str) -> Result<Value, String> {
         return Err("发行版信息过大".to_string());
     }
     serde_json::from_slice(&out.stdout).map_err(|e| format!("返回内容不是合法 JSON：{}", e))
+}
+
+/// 只读取壳索引并扫描当前 exe，估算真正要下载的分片字节数（不参与安装）。
+fn shell_index_download_size(info: &DesktopUpdate) -> Result<u64, String> {
+    if info.shell_manifest.is_empty() {
+        return Err("没有内容索引".to_string());
+    }
+    let murl = info
+        .asset_urls
+        .get(&info.shell_manifest)
+        .ok_or_else(|| "发行版缺少壳索引".to_string())?;
+    let mdata = curl_bytes(murl, 2 * 1024 * 1024)?;
+    let raw: Value =
+        serde_json::from_slice(&mdata).map_err(|e| format!("壳索引不是合法 JSON：{}", e))?;
+    let m = parse_index_manifest(&raw)?;
+    if m.size as u64 != info.shell_exe_size
+        || (!info.shell_exe_sha256.is_empty() && m.sha256 != info.shell_exe_sha256)
+    {
+        return Err("壳索引与 desktop.json 的目标不一致".to_string());
+    }
+    let cur_exe = std::env::current_exe().unwrap_or_else(|_| {
+        PathBuf::from(SHELL_EXE_NAME)
+    });
+    let old = fs::read(&cur_exe).map_err(|e| format!("读取当前 exe 失败：{}", e))?;
+    let need = needed_parts(&m, &old);
+    Ok(need.into_iter().map(|pid| m.parts[pid].size as u64).sum())
 }
 
 pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdate, String> {
@@ -578,7 +629,13 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
         });
     };
     let meta = curl_json(&meta_url)?;
-    parse_desktop_update(&release, &meta, shell_ver, game_ver)
+    let mut info = parse_desktop_update(&release, &meta, shell_ver, game_ver)?;
+    if info.available && !info.shell_manifest.is_empty() {
+        if let Ok(n) = shell_index_download_size(&info) {
+            info.download_size = n;
+        }
+    }
+    Ok(info)
 }
 
 pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<DownloadedUpdate, String> {
@@ -1605,8 +1662,11 @@ pub fn body_check(root: &Path, python: &str) -> Result<BodyUpdateInfo, String> {
         latest: v.get("latest").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         channel: v.get("channel").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         notes: v.get("notes").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        commit: v.get("commit").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        commit_subject: v.get("commit_subject").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         can_update: v.get("can_update").and_then(|x| x.as_bool()).unwrap_or(false),
         size: v.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
+        download_size: v.get("download_size").and_then(|x| x.as_u64()).unwrap_or(0),
     })
 }
 

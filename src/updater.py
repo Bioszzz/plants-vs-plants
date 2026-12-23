@@ -481,7 +481,8 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
         pref = read_channel_pref(base)
     ch = effective_channel(cur, pref)
     out = {"tag": "", "notes": "", "asset_url": "", "asset_size": 0,
-           "patches": [], "index": None, "asset_urls": {}, "channel": ch, "err": ""}
+           "patches": [], "index": None, "asset_urls": {}, "channel": ch, "err": "",
+           "commit": "", "commit_subject": "", "index_manifest": None}
     if not ch:
         out["err"] = "读不到有效的 VERSION，无法判断更新通道"
         return out
@@ -539,6 +540,19 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
     out["patches"] = _pick_patches(chosen.get("assets"), tag)
     out["index"] = _pick_index(chosen.get("assets"), tag)
     out["asset_urls"] = _pick_asset_urls(chosen.get("assets"))
+    # 检查阶段只多拉这一份很小的索引元数据：取出 commit / 提交说明，
+    # 也留给调用方估算缺失分片大小；失败不影响发版信息本身。
+    if out["index"]:
+        try:
+            raw_index = download_raw(out["index"]["url"], timeout=timeout,
+                                     max_bytes=4 * 1024 * 1024)
+            man = json.loads(raw_index.decode("utf-8"))
+            chunkdiff.validate_manifest(man)
+            out["index_manifest"] = man
+            out["commit"] = str(man.get("commit") or "").strip()[:40]
+            out["commit_subject"] = str(man.get("commit_subject") or "").strip()[:200]
+        except Exception:
+            pass
     return out
 
 
@@ -623,8 +637,8 @@ def download_raw(url, timeout=60, progress=None, max_bytes=MAX_DOWNLOAD):
     return data
 
 
-def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
-    """按新版文件索引，用本地未变文件 + 缺失分片拼出一个完整目标 zip 字节。"""
+def _parse_tree_index(raw_manifest):
+    """校验 tree-index-v1 并返回 (manifest, top, files)。"""
     try:
         manifest = chunkdiff.validate_manifest(raw_manifest)
     except ValueError as exc:
@@ -665,7 +679,44 @@ def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
                       "start": st, "end": en})
     if cursor != manifest["size"]:
         raise BadPackage("内容索引文件总大小与流大小不一致")
+    return manifest, top, files
 
+
+def _local_changed_files(files, base):
+    """返回本地与索引不一致的文件列表（只读扫描，不下载任何东西）。"""
+    changed = []
+    for f in files:
+        p = os.path.join(base, *f["path"].split("/"))
+        data = None
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            data = None
+        if data is None or len(data) != f["size"] \
+                or _sha256_bytes(data) != f["sha256"]:
+            changed.append(f)
+    return changed
+
+
+def estimate_tree_index_download(raw_manifest, base):
+    """只读扫描本地文件，算出走内容索引时需要下载多少字节的分片。"""
+    manifest, _top, files = _parse_tree_index(raw_manifest)
+    changed = _local_changed_files(files, base)
+    changed_ranges = [(f["start"], f["end"]) for f in changed]
+    needed_parts = set()
+    pos = 0
+    for c in manifest["chunks"]:
+        cs, ce = pos, pos + c["n"]
+        pos = ce
+        if any(cs < b and ce > a for a, b in changed_ranges):
+            needed_parts.add(c["p"])
+    return sum(manifest["parts"][i]["size"] for i in needed_parts)
+
+
+def build_zip_from_index(raw_manifest, base, asset_urls, progress=None):
+    """按新版文件索引，用本地未变文件 + 缺失分片拼出一个完整目标 zip 字节。"""
+    manifest, top, files = _parse_tree_index(raw_manifest)
     local = {}
     changed = []
     for f in files:
@@ -1507,7 +1558,8 @@ def check_info_payload(base=None, pref=None):
     ch = effective_channel(cur, pref)
     payload = {"ok": False, "has_update": False, "version": cur,
                "latest": "", "channel": ch, "channel_pref": pref,
-               "notes": "", "can_update": False, "size": 0, "err": ""}
+               "notes": "", "can_update": False, "size": 0, "err": "",
+               "commit": "", "commit_subject": "", "download_size": 0}
     if not ch:
         payload["err"] = "当前版本号读不出来，无法判断更新通道"
         return payload
@@ -1517,6 +1569,14 @@ def check_info_payload(base=None, pref=None):
         return payload
     latest = info["tag"]
     has = bool(latest) and ver_key(latest) > ver_key(cur)
+    download_size = 0
+    if has and info.get("index_manifest"):
+        try:
+            download_size = estimate_tree_index_download(info["index_manifest"], base)
+        except Exception:
+            download_size = 0
+    if not download_size:
+        download_size = info.get("asset_size") or 0
     payload.update({
         "ok": True,
         "has_update": has,
@@ -1525,6 +1585,9 @@ def check_info_payload(base=None, pref=None):
         "notes": info["notes"],
         "can_update": bool(has and info["asset_url"]),
         "size": info["asset_size"] or 0,
+        "commit": info.get("commit") or "",
+        "commit_subject": info.get("commit_subject") or "",
+        "download_size": download_size,
     })
     return payload
 

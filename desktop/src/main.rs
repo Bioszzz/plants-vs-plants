@@ -929,6 +929,19 @@ impl App {
         let mut primary: Option<(&str, &str)> = None;
         let mut secondary: Option<(&str, &str)> = None;
         let mut closable = true;
+        let commit_line = |commit: &str, subject: &str| -> String {
+            let c = commit.trim();
+            if c.is_empty() {
+                return String::new();
+            }
+            let s = subject.trim();
+            if s.is_empty() {
+                format!("commit {}", c)
+            } else {
+                format!("commit {} · {}", c, s)
+            }
+        };
+        let kb = |n: u64| -> u64 { (n + 1023) / 1024 };
 
         match mode {
             UpdateModalMode::Shell => {
@@ -963,11 +976,11 @@ impl App {
                                 "no_manifest" => {
                                     status = "没有可用的桌面壳更新包";
                                     kind = "info";
-                                    detail = "当前发行版没有独立的桌面壳更新包，保持当前桌面壳；游戏本体可用「检查本体更新」。".to_string();
+                                    detail = "当前发行版没有独立的桌面壳更新包，保持当前桌面壳；游戏本体可用「检查游戏本体更新」。".to_string();
                                 }
                                 "body_only" => {
                                     detail = format!(
-                                        "游戏本体有新版（{} → {}），请用「检查本体更新」。",
+                                        "游戏本体有新版（{} → {}），请用「检查游戏本体更新」。",
                                         game, i.game_version
                                     );
                                 }
@@ -982,9 +995,28 @@ impl App {
                         if let Some(i) = self.update_info.as_ref() {
                             version_text = format!("桌面壳 {} → {}", shell, i.shell_version);
                             notes = i.notes.clone();
+                            let mut lines = Vec::new();
+                            let cl = commit_line(&i.commit, &i.commit_subject);
+                            if !cl.is_empty() {
+                                lines.push(cl);
+                            }
+                            if i.download_size > 0 {
+                                lines.push(format!(
+                                    "预计下载约 {} KB（优先内容索引差分，失败才回退完整包）。",
+                                    kb(i.download_size)
+                                ));
+                            } else if i.shell_zip_size > 0 {
+                                lines.push(format!(
+                                    "完整包约 {} KB（失败会回退完整包）。",
+                                    kb(i.shell_zip_size)
+                                ));
+                            } else {
+                                lines.push("优先使用内容索引差分，失败才回退完整包。".to_string());
+                            }
+                            detail = lines.join("\n");
                         }
-                        primary = Some(("update", "立即更新"));
-                        secondary = Some(("later", "稍后"));
+                        primary = Some(("update", "确认更新"));
+                        secondary = Some(("later", "取消"));
                     }
                     UpdateUiState::Downloading => {
                         status = "正在下载并校验…";
@@ -1028,7 +1060,7 @@ impl App {
                 }
             }
             UpdateModalMode::Body => {
-                title = "检查本体更新";
+                title = "检查游戏本体更新";
                 version_text = format!("游戏 {}", game);
                 match self.body_state {
                     BodyUiState::Idle => {
@@ -1053,17 +1085,27 @@ impl App {
                             version_text = format!("游戏 {} → {}", game, i.latest);
                             notes = i.notes.clone();
                             if i.can_update {
-                                let sz = if i.size > 0 {
-                                    format!("，完整包约 {} KB", (i.size + 1023) / 1024)
+                                let mut lines = Vec::new();
+                                let cl = commit_line(&i.commit, &i.commit_subject);
+                                if !cl.is_empty() {
+                                    lines.push(cl);
+                                }
+                                let dl = if i.download_size > 0 {
+                                    i.download_size
                                 } else {
-                                    String::new()
+                                    i.size
                                 };
-                                detail = format!(
-                                    "优先使用内容索引差分，失败才回退完整包{}。",
-                                    sz
-                                );
-                                primary = Some(("update", "立即更新"));
-                                secondary = Some(("later", "稍后"));
+                                if dl > 0 {
+                                    lines.push(format!(
+                                        "预计下载约 {} KB（优先使用内容索引差分，失败才回退完整包）。",
+                                        kb(dl)
+                                    ));
+                                } else {
+                                    lines.push("优先使用内容索引差分，失败才回退完整包。".to_string());
+                                }
+                                detail = lines.join("\n");
+                                primary = Some(("update", "确认更新"));
+                                secondary = Some(("later", "取消"));
                             } else {
                                 detail = "当前发行版没有可下载的更新包。".to_string();
                                 primary = Some(("close", "关闭"));
