@@ -59,6 +59,7 @@ python src/main.py                      # 控制台热座（最简）
 python src/webui.py                     # 浏览器客户端
 python src/netserver.py 2 1 8080 7      # 开服：2 人、1 个电脑、端口 8080、开局种子 7
 python src/netclient.py                 # 终端客户端
+python src/netclient.py 127.0.0.1 8091 阿甲 --bridge .cache/cli-session  # 非交互桥接（配合 --status / --answer）
 python src/playtest.py                  # 多开试玩台（配置页 + N 个座位）
 python src/codex_server.py              # 植物图鉴（独立页面，跟对局无关）
 python src/updater.py                   # 检查并更新到最新版（--check 只查不装）
@@ -182,7 +183,7 @@ python src/webui.py -h         客户端有哪些参数
 python src/netserver.py -h     开服有哪几种方式
 python src/playtest.py -h      试玩台的参数
 python src/replay.py -h        录像怎么重放
-python src/netclient.py -h     终端客户端怎么连（端口默认 8080，别跟 8091 搞混）
+python src/netclient.py -h     终端客户端怎么连（默认 8091，不是 8080；--bridge 可脚本驱动）
 python src/updater.py -h       检查更新有哪些开关
 python src/codex_server.py -h  图鉴的端口
 ```
