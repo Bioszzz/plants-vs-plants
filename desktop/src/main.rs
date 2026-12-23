@@ -703,6 +703,7 @@ struct App {
     body_done: Option<update::BodyInstallResult>,
     update_modal: Option<UpdateModalMode>,
     channel_switched: bool,
+    source_switched: bool,
     shell_success: Option<(String, String)>,
 }
 
@@ -1000,18 +1001,18 @@ impl App {
                             if !cl.is_empty() {
                                 lines.push(cl);
                             }
-                            if i.download_size > 0 {
+                            if update::uses_shell_index(i) {
                                 lines.push(format!(
-                                    "预计下载约 {} KB（优先内容索引差分，失败才回退完整包）。",
+                                    "预计下载约 {} KB（内容索引差分，失败才回退完整包）。",
                                     kb(i.download_size)
                                 ));
                             } else if i.shell_zip_size > 0 {
                                 lines.push(format!(
-                                    "完整包约 {} KB（失败会回退完整包）。",
+                                    "完整壳更新包约 {} KB（单次下载）。",
                                     kb(i.shell_zip_size)
                                 ));
                             } else {
-                                lines.push("优先使用内容索引差分，失败才回退完整包。".to_string());
+                                lines.push("将下载完整壳更新包。".to_string());
                             }
                             detail = lines.join("\n");
                         }
@@ -1186,15 +1187,22 @@ impl App {
         let game = game_version(&self.root);
         let pref = update::read_channel_pref(&self.root);
         let channel = update::effective_channel(&game, &pref).unwrap_or("");
+        let source_pref = update::read_source_pref(&self.root);
+        let source = update::effective_source(&source_pref);
+        let locked = self.update_modal.is_some()
+            || matches!(self.update_state, UpdateUiState::Checking | UpdateUiState::Downloading)
+            || matches!(self.body_state, BodyUiState::Checking | BodyUiState::Updating);
         serde_json::json!({
             "shell_version": SHELL_VERSION,
             "game_version": game,
             "channel": channel,
             "channel_pref": pref,
             "channel_switched": self.channel_switched,
-            "channel_locked": self.update_modal.is_some()
-                || matches!(self.update_state, UpdateUiState::Checking | UpdateUiState::Downloading)
-                || matches!(self.body_state, BodyUiState::Checking | BodyUiState::Updating),
+            "channel_locked": locked,
+            "source": source,
+            "source_pref": source_pref,
+            "source_switched": self.source_switched,
+            "source_locked": locked,
             "modal": self.update_modal_json(&game),
         })
     }
@@ -1286,6 +1294,7 @@ impl App {
             return;
         }
         self.channel_switched = false;
+        self.source_switched = false;
         self.update_state = UpdateUiState::Checking;
         self.update_err.clear();
         self.update_info = None;
@@ -1296,8 +1305,9 @@ impl App {
         let shell = SHELL_VERSION.to_string();
         let game = game_version(&self.root);
         let pref = update::read_channel_pref(&self.root);
+        let source = update::read_source_pref(&self.root);
         std::thread::spawn(move || {
-            let res = update::check(&shell, &game, &pref);
+            let res = update::check(&shell, &game, &pref, &source);
             let _ = proxy.send_event(UserEvent::UpdateChecked(res));
         });
     }
@@ -1312,6 +1322,7 @@ impl App {
             return;
         }
         self.channel_switched = false;
+        self.source_switched = false;
         self.body_state = BodyUiState::Checking;
         self.body_err.clear();
         self.body_info = None;
@@ -1361,6 +1372,45 @@ impl App {
         self.shell_success = None;
         self.update_modal = None;
         self.channel_switched = true;
+        self.source_switched = false;
+        self.push_update_state();
+    }
+
+    fn set_update_source(&mut self, src: &str) {
+        if self.update_modal.is_some()
+            || matches!(
+                self.update_state,
+                UpdateUiState::Checking | UpdateUiState::Downloading
+            )
+            || matches!(self.body_state, BodyUiState::Checking | BodyUiState::Updating)
+        {
+            return;
+        }
+        let src = src.trim().to_lowercase();
+        if src != "gitee" && src != "github" {
+            return;
+        }
+        if let Err(e) = update::write_source_pref(&self.root, &src) {
+            self.log(&format!(
+                "update_source_write_failed {}",
+                e.replace(['\r', '\n'], " ")
+            ));
+            return;
+        }
+        self.log(&format!("update_source_set {}", src));
+        // 与切通道一样：只保存偏好并清掉旧结果/旧下载包，不自动检查或弹窗。
+        self.update_state = UpdateUiState::Idle;
+        self.update_err.clear();
+        self.update_info = None;
+        self.update_downloaded = None;
+        self.body_state = BodyUiState::Idle;
+        self.body_err.clear();
+        self.body_info = None;
+        self.body_done = None;
+        self.shell_success = None;
+        self.update_modal = None;
+        self.channel_switched = false;
+        self.source_switched = true;
         self.push_update_state();
     }
 
@@ -2380,6 +2430,7 @@ fn main() -> wry::Result<()> {
         body_done: None,
         update_modal: None,
         channel_switched: false,
+        source_switched: false,
         shell_success: None,
     };
     app.relayout();
@@ -2457,6 +2508,8 @@ fn main() -> wry::Result<()> {
                             }
                         } else if let Some(t) = msg.strip_prefix("settings:channel:") {
                             app.set_update_channel(t);
+                        } else if let Some(t) = msg.strip_prefix("settings:source:") {
+                            app.set_update_source(t);
                         } else if msg == "settings:state" {
                             app.push_update_state();
                         } else if msg == "settings:open-shell-update" {

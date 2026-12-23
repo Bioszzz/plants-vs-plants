@@ -374,6 +374,21 @@
     }
     function renderUpdate(s) {
       if (!s) return;
+      var srcNote = byId('upd-source-note');
+      if (srcNote) {
+        if (s.source_switched) {
+          if (s.source === 'github') srcNote.textContent = '已切换到 GitHub，下次检查生效';
+          else if (s.source === 'gitee') srcNote.textContent = '已切换到 Gitee，下次检查生效';
+          else srcNote.textContent = '已切换更新源，下次检查生效';
+        } else if (s.source === 'github') srcNote.textContent = '当前更新源：GitHub';
+        else if (s.source === 'gitee') srcNote.textContent = '当前更新源：Gitee';
+      }
+      Array.prototype.forEach.call(document.querySelectorAll('.source'), function (b) {
+        var active = b.getAttribute('data-source') === s.source;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        b.disabled = !!s.source_locked;
+      });
       var chNote = byId('upd-channel-note');
       if (chNote) {
         if (s.channel_switched) {
@@ -542,6 +557,12 @@
         b.addEventListener('click', function () {
           if (b.disabled) return;
           ipc('settings:channel:' + b.getAttribute('data-channel'));
+        });
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.source'), function (b) {
+        b.addEventListener('click', function () {
+          if (b.disabled) return;
+          ipc('settings:source:' + b.getAttribute('data-source'));
         });
       });
       Array.prototype.forEach.call(document.querySelectorAll('[data-action]'), function (b) {

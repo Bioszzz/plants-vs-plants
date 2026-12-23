@@ -9,6 +9,7 @@
     <项目>/.cache/             可随时清的临时数据，不进 git
         options.json           选项缓存（浏览器 localStorage 的替代品）
         update-channel.txt     更新通道偏好（stable / test；没有则跟随当前版本）
+        update-source.txt      更新源偏好（gitee / github；没有则默认 gitee）
         crash.log              安卓壳回流的崩溃原文
         _backup/               更新器覆盖前的旧文件
         _update_tmp/           更新器解压暂存

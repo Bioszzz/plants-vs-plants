@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""updater.py —— 检查更新 / 自动安装（Gitee 公开发行版）
+"""updater.py —— 检查更新 / 自动安装（Gitee / GitHub 公开发行版）
 
 用法：
     python src/updater.py             检查 →（有新版就问一句）→ 下载 → 安装
@@ -8,7 +8,8 @@
     python src/updater.py --dry-run   只下载 + 校验，绝不覆盖
 
 它做什么：
-    ① 问 Gitee 要公开发行版列表，按更新通道选最高版本；通道默认跟随当前版本，
+    ① 按所选更新源（Gitee / GitHub，默认 Gitee，存 `.cache/update-source.txt`）
+       要公开发行版列表，按更新通道选最高版本；通道默认跟随当前版本，
        也可在设置里手动指定 `stable` / `test`（存 `.cache/update-channel.txt`）：
        - 正式版默认只看正式版；测试版默认可看测试版，也能升到最终正式版；
        - 正式版主动切测试通道后可看测试版；切回稳定通道后不再收测试包；
@@ -63,11 +64,26 @@ _CODE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 1.0 统一布局：updater.py 在 <项目根>/src/，项目根是上一级。
 BASE_DIR = os.path.dirname(_CODE_DIR)
 
-# 与 webui.py 里保持一致（两个公开仓库之一；GitHub 那个是私有的，匿名查不到）
+# 公开仓库（GitHub 与 Gitee 同名）；默认走 Gitee，设置里可切 GitHub。
 GITEE_REPO = "Bioszzz/plants-vs-plants"
-API_RELEASES = "https://gitee.com/api/v5/repos/%s/releases?per_page=100" % GITEE_REPO
-API_TAG_PREFIX = "https://gitee.com/api/v5/repos/%s/releases/tags/" % GITEE_REPO
-RELEASES_PAGE = "https://gitee.com/%s/releases" % GITEE_REPO
+GITHUB_REPO = "Bioszzz/plants-vs-plants"
+DEFAULT_SOURCE = "gitee"
+SOURCES = {
+    "gitee": {
+        "releases": "https://gitee.com/api/v5/repos/%s/releases?per_page=100" % GITEE_REPO,
+        "tag_prefix": "https://gitee.com/api/v5/repos/%s/releases/tags/" % GITEE_REPO,
+        "page": "https://gitee.com/%s/releases" % GITEE_REPO,
+    },
+    "github": {
+        "releases": "https://api.github.com/repos/%s/releases?per_page=100" % GITHUB_REPO,
+        "tag_prefix": "https://api.github.com/repos/%s/releases/tags/" % GITHUB_REPO,
+        "page": "https://github.com/%s/releases" % GITHUB_REPO,
+    },
+}
+# 兼容引用旧常量的代码/测试；实际按所选出源取 SOURCES[source]。
+API_RELEASES = SOURCES[DEFAULT_SOURCE]["releases"]
+API_TAG_PREFIX = SOURCES[DEFAULT_SOURCE]["tag_prefix"]
+RELEASES_PAGE = SOURCES[DEFAULT_SOURCE]["page"]
 
 # 包里必须存在的文件 —— 少一个就说明这个 zip 不是本项目的可运行包。
 # ★ updater.py 自己也在清单里：少了它，这个包一装上去，下次就没法自动更新了
@@ -199,14 +215,14 @@ UPDATE_TMP = os.path.join(".cache", "_update_tmp")
 _INSTALL_LOCK = threading.RLock()
 UA = "plant-vs-plant-updater"
 
-# 下载来源限制：更新包只从 Gitee 的 HTTPS 地址取（含它的 CDN 子域）；
+# 下载来源限制：只允许 Gitee / GitHub 的 HTTPS 地址（含附件 CDN 子域）；
 # 单包上限 20 MB —— 正式包约 300 KB，留足余量。
-ALLOWED_HOSTS = ("gitee.com",)
+ALLOWED_HOSTS = ("gitee.com", "github.com", "githubusercontent.com")
 MAX_DOWNLOAD = 20 * 1024 * 1024
 
 
 def _url_ok(url):
-    """只允许 https + Gitee 域名（含子域）、默认 443 端口、不带用户名密码。"""
+    """只允许 https + 白名单域名（含子域）、默认 443 端口、不带用户名密码。"""
     try:
         u = urllib.parse.urlsplit(url)
         port = u.port
@@ -318,6 +334,48 @@ def write_channel_pref(channel, base=None):
         return False
 
 
+def source_file(base=None):
+    """更新源偏好文件：`<数据根>/.cache/update-source.txt`（gitee / github）。"""
+    return os.path.join(base or BASE_DIR, ".cache", "update-source.txt")
+
+
+def read_source_pref(base=None):
+    """读用户显式选择的更新源；没选过/文件坏了返回空串（按默认 Gitee 处理）。"""
+    try:
+        with io.open(source_file(base), "r", encoding="utf-8") as f:
+            s = f.read().strip().lower()
+    except OSError:
+        return ""
+    return s if s in SOURCES else ""
+
+
+def write_source_pref(source, base=None):
+    """保存更新源偏好；只接受 gitee / github。"""
+    src = (source or "").strip().lower()
+    if src not in SOURCES:
+        return False
+    path = source_file(base)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="ascii", newline="\n") as f:
+            f.write(src + "\n")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def effective_source(pref=""):
+    """实际使用的更新源：显式偏好优先，否则默认 Gitee。"""
+    p = (pref or "").strip().lower()
+    return p if p in SOURCES else DEFAULT_SOURCE
+
+
+def source_api(source, key):
+    return SOURCES[effective_source(source)][key]
+
+
 def effective_channel(current, pref=""):
     """当前实际使用的更新通道：显式偏好优先，否则跟随版本号；版本无效返回空串。"""
     natural = release_channel(current)
@@ -354,8 +412,40 @@ def pick_release(releases, current, pref=""):
 
 
 # ======================================================================
-# 二、问 Gitee
+# 二、问发行版接口
 # ======================================================================
+def _asset_url(a):
+    """资产下载地址：GitHub 用 API 附件入口，避开可能被墙的 github.com 下载域。
+
+    GitHub 发行版 JSON 同时给 browser_download_url（github.com/.../releases/download/...）
+    和 url（api.github.com/.../releases/assets/ID）。api.github.com 在部分校园网能通，
+    而 github.com 会超时；带 Accept: application/octet-stream 请求 API 入口即可拿到附件。
+    Gitee / 其它来源仍用 browser_download_url。
+    """
+    url = (a.get("browser_download_url") or "").strip()
+    if not url or "/archive/" in url or not _url_ok(url):
+        return ""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+    if host == "github.com":
+        api_url = (a.get("url") or "").strip()
+        if api_url and "/releases/assets/" in api_url and _url_ok(api_url):
+            return api_url
+    return url
+
+
+def _download_headers(url):
+    hdr = {"User-Agent": UA}
+    try:
+        if (urllib.parse.urlsplit(url).hostname or "").lower() == "api.github.com":
+            hdr["Accept"] = "application/octet-stream"
+    except ValueError:
+        pass
+    return hdr
+
+
 def _pick_asset(assets, tag):
     """从 Gitee 的 assets 里挑出【我们上传的那个 zip】。挑不到返回 None。
 
@@ -372,13 +462,9 @@ def _pick_asset(assets, tag):
     for a in (assets or []):
         if not isinstance(a, dict):
             continue
-        url = (a.get("browser_download_url") or "").strip()
+        url = _asset_url(a)
         name = (a.get("name") or "").strip()
         if not url:
-            continue
-        if "/archive/" in url:              # ★ 平台自动附带的源码归档，不是发布物
-            continue
-        if not _url_ok(url):                 # ★ 只认 Gitee HTTPS，别被引到别处
             continue
         low = name.lower()
         if not (low.endswith(".zip") or url.lower().endswith(".zip")):
@@ -407,9 +493,9 @@ def _pick_patches(assets, tag):
     for a in (assets or []):
         if not isinstance(a, dict):
             continue
-        url = (a.get("browser_download_url") or "").strip()
+        url = _asset_url(a)
         name = (a.get("name") or "").strip()
-        if not url or not name or "/archive/" in url or not _url_ok(url):
+        if not url or not name:
             continue
         m = pat.match(name.lower())
         if not m:
@@ -439,10 +525,10 @@ def _pick_index(assets, tag):
         if not isinstance(a, dict):
             continue
         name = (a.get("name") or "").strip()
-        url = (a.get("browser_download_url") or "").strip()
+        url = _asset_url(a)
         if name.lower() not in (want.lower(), want2.lower()):
             continue
-        if not url or "/archive/" in url or not _url_ok(url):
+        if not url:
             continue
         return {"name": name, "url": url}
     return None
@@ -454,16 +540,17 @@ def _pick_asset_urls(assets):
         if not isinstance(a, dict):
             continue
         name = (a.get("name") or "").strip()
-        url = (a.get("browser_download_url") or "").strip()
-        if name and url and "/archive/" not in url and _url_ok(url):
+        url = _asset_url(a)
+        if name and url:
             out[name] = url
     return out
 
 
-def fetch_latest(timeout=15, current=None, pref=None, base=None):
-    """按当前版本与用户选择的更新通道，返回可用的最高发行版信息。
+def fetch_latest(timeout=15, current=None, pref=None, base=None, source=None):
+    """按所选更新源、当前版本与更新通道，返回可用的最高发行版信息。
 
-    返回 dict(tag, notes, asset_url, asset_size, patches, channel, err)。
+    返回 dict(tag, notes, asset_url, asset_size, patches, channel, source, err)。
+    更新源默认读 `.cache/update-source.txt`（gitee / github），缺省 gitee；
     通道规则：设置里显式选了 stable / test 就优先用；否则跟随版本号
     （`-test` 等预发布版本看测试通道，可升到最终正式版；正式版只看正式版，
     永远不会被测试包推着走）。读不到合法 VERSION 时直接报错。
@@ -480,15 +567,28 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
     cur = read_version(base) if current is None else current
     if pref is None:
         pref = read_channel_pref(base)
+    if source is None:
+        source = read_source_pref(base)
+    src = effective_source(source)
     ch = effective_channel(cur, pref)
+    if src == DEFAULT_SOURCE:
+        api_releases, api_tag_prefix, page = API_RELEASES, API_TAG_PREFIX, RELEASES_PAGE
+    else:
+        api_releases = SOURCES[src]["releases"]
+        api_tag_prefix = SOURCES[src]["tag_prefix"]
+        page = SOURCES[src]["page"]
     out = {"tag": "", "notes": "", "asset_url": "", "asset_size": 0,
-           "patches": [], "index": None, "asset_urls": {}, "channel": ch, "err": "",
+           "patches": [], "index": None, "asset_urls": {}, "channel": ch,
+           "source": src, "page": page, "err": "",
            "commit": "", "commit_subject": "", "index_manifest": None}
     if not ch:
         out["err"] = "读不到有效的 VERSION，无法判断更新通道"
         return out
-    req = urllib.request.Request(API_RELEASES, headers={
-        "User-Agent": "%s/%s" % (UA, cur or "?")})
+    hdr = {"User-Agent": "%s/%s" % (UA, cur or "?")}
+    if src == "github":
+        hdr["Accept"] = "application/vnd.github+json"
+        hdr["X-GitHub-Api-Version"] = "2022-11-28"
+    req = urllib.request.Request(api_releases, headers=hdr)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
@@ -518,9 +618,8 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
     tag = str(chosen.get("tag_name") or "").strip()
     if not isinstance(chosen.get("assets"), list) or not chosen.get("assets"):
         try:
-            url = API_TAG_PREFIX + urllib.parse.quote(tag, safe="")
-            req2 = urllib.request.Request(url, headers={
-                "User-Agent": "%s/%s" % (UA, cur or "?")})
+            url = api_tag_prefix + urllib.parse.quote(tag, safe="")
+            req2 = urllib.request.Request(url, headers=hdr)
             with urllib.request.urlopen(req2, timeout=timeout) as resp:
                 detail = json.loads(resp.read().decode("utf-8", "replace"))
             if isinstance(detail, dict) and str(detail.get("tag_name") or "").strip() == tag:
@@ -533,7 +632,7 @@ def fetch_latest(timeout=15, current=None, pref=None, base=None):
     if best is None:
         out["err"] = "这个发行版没有附带 zip（只有说明？）"
         return out
-    out["asset_url"] = (best.get("browser_download_url") or "").strip()
+    out["asset_url"] = _asset_url(best)
     try:
         out["asset_size"] = int(best.get("size") or 0)
     except (TypeError, ValueError):
@@ -578,8 +677,8 @@ def download(url, timeout=60, progress=None, expect_size=0):
       不校验的话下一步解压会报"不是 zip"，看不出真正原因。
     """
     if not _url_ok(url):
-        raise ValueError("更新包地址不安全（只允许 https://gitee.com）")
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+        raise ValueError("更新包地址不安全（只允许 Gitee / GitHub HTTPS）")
+    req = urllib.request.Request(url, headers=_download_headers(url))
     buf = io.BytesIO()
     with _open_url(req, timeout) as resp:
         total = 0
@@ -610,10 +709,10 @@ def download(url, timeout=60, progress=None, expect_size=0):
 
 
 def download_raw(url, timeout=60, progress=None, max_bytes=MAX_DOWNLOAD):
-    """下载任意 Gitee 附件（索引/分片），不做 zip 头检查。"""
+    """下载任意 Gitee / GitHub 附件（索引/分片），不做 zip 头检查。"""
     if not _url_ok(url):
-        raise ValueError("更新包地址不安全（只允许 https://gitee.com）")
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+        raise ValueError("更新包地址不安全（只允许 Gitee / GitHub HTTPS）")
+    req = urllib.request.Request(url, headers=_download_headers(url))
     buf = io.BytesIO()
     with _open_url(req, timeout) as resp:
         total = 0
@@ -1672,7 +1771,7 @@ def plan(base=None, pref=None):
     return cur, info, has
 
 
-USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版）
+USAGE = """updater.py —— 检查更新 / 自动安装（Gitee / GitHub 公开发行版）
 
 用法：
     python src/updater.py              检查 →（有新版就问一句）→ 下载 → 安装
@@ -1686,6 +1785,7 @@ USAGE = """updater.py —— 检查更新 / 自动安装（Gitee 公开发行版
 它只覆盖 zip / 补丁里真实存在的那些文件：.userdata/、dist/、.cache/ 一律不碰。
 更新通道默认跟随当前版本：正式版只收正式版；带 `-test` 的版本可收测试版和最终正式版。
 可在设置页手动切换稳定/测试通道（保存在 .cache/update-channel.txt，优先于版本号）。
+更新源默认 Gitee，可切 GitHub（保存在 .cache/update-source.txt）。
 完整包装完必须关掉程序重新打开（或壳里停全部服务）—— 现在跑的仍然是旧代码。
 """
 
@@ -1699,6 +1799,7 @@ def check_info_payload(base=None, pref=None):
     ch = effective_channel(cur, pref)
     payload = {"ok": False, "has_update": False, "version": cur,
                "latest": "", "channel": ch, "channel_pref": pref,
+               "source": effective_source(read_source_pref(base)),
                "notes": "", "can_update": False, "size": 0, "err": "",
                "commit": "", "commit_subject": "", "download_size": 0}
     if not ch:
@@ -1723,6 +1824,7 @@ def check_info_payload(base=None, pref=None):
         "has_update": has,
         "latest": latest,
         "channel": info.get("channel") or ch,
+        "source": info.get("source") or payload["source"],
         "notes": info["notes"],
         "can_update": bool(has and info["asset_url"]),
         "size": info["asset_size"] or 0,
@@ -1894,7 +1996,7 @@ def main(argv=None):
     print("  当前版本：%s" % (cur or "（读不到 VERSION）"))
     if info["err"]:
         print("  查不到更新信息：%s" % info["err"])
-        print("  发布页：%s" % RELEASES_PAGE)
+        print("  发布页：%s" % (info.get("page") or RELEASES_PAGE))
         return 2
     print("  最新版本：%s" % info["tag"])
     if not has:

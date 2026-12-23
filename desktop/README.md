@@ -21,7 +21,7 @@
 | 文件 | 作用 |
 |---|---|
 | `src/main.rs` | 全部壳逻辑：实例与标签分离管理 / 入口启动与停止、重开、移除 / 试玩台座位轮询 / 首页状态推送 / 窗口 IPC / 清理与重排 / 设置页「关于与更新」 |
-| `src/update.rs` | 桌面壳自动更新：查 Gitee Release 的 `desktop.json`、下载/校验只含 exe 的壳更新包（SHA-256 + 单文件结构）、重启时由隐藏 PowerShell 脚本覆盖并重启；以及调用 Python 更新器完成游戏本体检查/更新 |
+| `src/update.rs` | 桌面壳自动更新：按所选更新源（Gitee / GitHub）查 Release 的 `desktop.json`、下载/校验只含 exe 的壳更新包（SHA-256 + 单文件结构）、重启时由隐藏 PowerShell 脚本覆盖并重启；以及调用 Python 更新器完成游戏本体检查/更新 |
 | `src/tabs.html` | 顶部标签栏（38px）：`#tabs` 横向滚动、`#wbtns` 三个窗口按钮（图标同 git-graph-writer，最大化后切「还原」双框）、空白处拖动/双击最大化；**无内联 script** |
 | `src/home.html` | 首页（四张入口卡片 + 每张卡下的实例列表/状态/管理按钮），**一段 `<script>` 都没有**，原因见下 |
 | `src/shell.js` | `with_initialization_script` 注入脚本：标签栏画标签 / 首页按状态渲染实例列表并派发按钮命令 / 业务页只打 `__PVP_SHELL__` |
@@ -99,18 +99,23 @@
 
 ## 桌面壳 / 游戏本体更新
 
-- 设置页「关于与更新」拆成两个独立入口：**「检查桌面壳更新」**与**「检查本体更新」**；两者共用上方「更新通道」，
+- 设置页「关于与更新」拆成两个独立入口：**「检查桌面壳更新」**与**「检查本体更新」**；两者共用上方「更新源」和「更新通道」，
   任一更新进行中会互相禁用。取消启动时自动检查；点按钮后打开统一更新浮窗，状态行、版本行、更新说明都在浮窗里。
   浮窗状态：检查中灰字、已最新绿字、有更新主色、下载/安装中灰字、成功绿字、失败红字；下载/安装中禁止关闭。
   壳更新重启成功后通过 `.cache/desktop-update-pending.txt` 标记，下次启动时自动打开设置并补弹绿字成功提示；
   从旧版 0.1.5-test.1 升级时无此标记，则回退检查 5 分钟内、比当前 exe 新的 `.cache/desktop-update.log`。
 - 桌面壳更新只下载并替换 `pvp-desktop.exe`（桌面 UI 的 `settings.html` / `home.html` / `shell.js` / `theme.css`
   都已 `include_str!` 编进 exe），不会再重复下载游戏本体。
+- 桌面壳更新：当前源提供 `shell_manifest` 壳索引且估算缺失分片小于完整壳 zip 时，走内容索引差分；否则直接下载完整壳 zip（Gitee 不再上传壳索引，客户端发现缺壳索引会自动回退整包）。
+  检查阶段若读取壳索引，会把 manifest 缓存给下载阶段复用，不再重复请求。
 - 游戏本体更新复用 `src/updater.py`：优先下载本版 `tree-index-v1` 内容索引，只取缺失分片并重建新版文件，
   索引/校验失败才回退完整 zip；安装后需重启正在运行的服务 / 刷新页面生效。
   壳内嵌 Python 引导脚本动态加载本地 `src/updater.py`：新版走 payload 函数，旧版发行包（如 v1.0.0-test.1）
   没有 `--json-*` 入口时回退 `plan()` / `fetch_latest()+install_update()`，避免进入交互模式退出 3。
-- 更新源是 Gitee 仓库 `Bioszzz/plants-vs-plants` 的 Release 列表（和游戏本体更新同一个仓库）。
+- 更新源二选一：Gitee（默认）或 GitHub，仓库是 `Bioszzz/plants-vs-plants` 的 Release 列表（和游戏本体更新同一个仓库）。
+  选择写到 `.cache/update-source.txt`（`gitee` / `github`）；切换只保存偏好并清掉旧状态，不自动检查/下载/弹窗，下次检查生效。
+  GitHub 的发行版接口走 `api.github.com`，附件优先走 `api.github.com/.../releases/assets/<id>`（带 `Accept: application/octet-stream`），
+  避开在部分校园网会超时的 `github.com` Release 下载域。Gitee 仍用 `browser_download_url`。
   更新通道默认跟随当前游戏版本：版本号带 `-test`（或其它 `-` 后缀）时走测试通道，可以收到更高的测试版，也可以升到最终正式版；
   正式版默认只收正式版，不会自动升到测试版。设置页「更新通道」可以手动切「稳定版 / 测试版」，
   偏好写到 `.cache/update-channel.txt`（优先于版本号）：正式版可主动切测试版，测试版也可切回稳定版；
@@ -142,7 +147,7 @@
 - 桌面版单独打一个 zip 挂 Release 附件：`游戏本体发行包全部内容 + 根目录 pvp-desktop.exe`，不带 `.bat`；
   另打一个只含 `pvp-desktop.exe` 的壳更新包 `plant-vs-plant-shell-<桌面壳版本>.zip`；
   打包/补传命令：`python tools/make_release.py --desktop-only`（加 `--publish --gitee` 上传到已有同版本 Release，
-  同时上传 `desktop.json` 更新清单、完整桌面版 zip、壳更新包与壳 exe 内容索引/分片）
+  同时上传 `desktop.json` 更新清单、完整桌面版 zip、壳更新包；壳 exe 内容索引/分片只上传 GitHub，不上传 Gitee）
 - 2026-12-19 对齐安卓壳：顶部固定「首页」标签 + 右上角 ⚙（窗口按钮仍固定最右）；设置弹层覆盖内容区不切标签；三套皮肤复用主库 `shell-ui/theme.css`（默认植物绿 / 蓝灰 / Obsidian 紫灰，保存到 `.cache/desktop-skin.txt`）；首页改为与安卓同结构的四张服务卡。
 - 壳前端共用资源：主库 `shell-ui/`（`theme.css` 已被两端引用；`docs.js` 已用于安卓站内文档，桌面文档面板待接入）。
 - 验收方式：可设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`，用 CDP 直接点页面/截图

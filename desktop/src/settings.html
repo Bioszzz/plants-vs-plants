@@ -170,6 +170,16 @@ h2:first-child{margin-top:4px}
     <h2>关于与更新</h2>
     <div class="card">
       <div class="row sep">
+        <div class="nm">更新源
+          <div class="hint">桌面壳和游戏本体都从所选源检查。Gitee 国内通常更快，但匿名 API 有每小时限额；GitHub 没有壳索引时仍会自动回退完整包。</div>
+          <div class="hint" id="upd-source-note">正在读取当前更新源…</div>
+        </div>
+        <div class="seg" role="group" aria-label="更新源">
+          <button class="segbtn source" type="button" data-source="gitee" aria-pressed="false">Gitee</button>
+          <button class="segbtn source" type="button" data-source="github" aria-pressed="false">GitHub</button>
+        </div>
+      </div>
+      <div class="row sep">
         <div class="nm">更新通道
           <div class="hint">稳定版只收正式版；测试版可收测试版和正式版。切换只保存偏好，下次检查时按新通道判断。</div>
           <div class="hint" id="upd-channel-note">正在读取当前通道…</div>
@@ -190,7 +200,7 @@ h2:first-child{margin-top:4px}
         </div>
         <button class="btn" type="button" id="body-check" data-action="open-body-update">检查游戏本体更新</button>
       </div>
-      <div class="hint">两个更新共用上面的通道；检查、下载和结果都显示在浮窗里，同一时间只开一个。游戏本体更新完成后，重启正在运行的服务 / 刷新页面才生效。</div>
+      <div class="hint">两个更新共用上面的更新源和通道；检查、下载和结果都显示在浮窗里，同一时间只开一个。游戏本体更新完成后，重启正在运行的服务 / 刷新页面才生效。</div>
     </div>
 
     <button class="entry" data-action="advanced">

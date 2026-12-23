@@ -1,10 +1,14 @@
-//! 桌面壳自动更新：检查 Gitee Release 的 `desktop.json` → 下载只含 exe 的壳包 → 校验 → 重启替换。
+//! 桌面壳自动更新：检查所选更新源（Gitee / GitHub）Release 的 `desktop.json`
+//! → 下载只含 exe 的壳包 → 校验 → 重启替换。
 //!
 //! 设计边界：
-//!   · 只读取 Gitee 的 HTTPS 地址；下载的壳包必须通过文件名、大小、SHA-256、
+//!   · 只读取 Gitee / GitHub 的 HTTPS 地址；下载的壳包必须通过文件名、大小、SHA-256、
 //!     单文件结构与 PE 头检查，避免把 HTML 错误页或结构不对的包当更新。
-//!   · 壳更新只替换 `pvp-desktop.exe`：优先按 `shell_manifest` 内容索引只下载缺失分片，
-//!     失败才回退完整壳 zip；游戏本体由「检查本体更新」走 `src/updater.py` 的树索引差分。
+//!   · 更新源可在设置页切换（默认 Gitee，存 `.cache/update-source.txt`）；
+//!     桌面壳和游戏本体更新共用这个选择。
+//!   · 壳更新只替换 `pvp-desktop.exe`：当前源有壳索引且估算缺失分片小于完整壳 zip 时
+//!     走内容索引，否则直接 1 次请求下载完整壳 zip（失败再回退）；游戏本体由
+//!     「检查本体更新」走 `src/updater.py` 的树索引差分。
 //!   · 安装前确认 exe 就在项目根目录（发行版布局），开发时从 `desktop/target/release`
 //!     启动不会覆盖仓库目录。
 //!   · 真正替换交给一个隐藏的 PowerShell 小脚本：它等旧进程退出后再覆盖文件并重启，
@@ -22,9 +26,16 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const API_RELEASES: &str =
+const GITEE_API_RELEASES: &str =
     "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases?per_page=100";
-const API_TAG_PREFIX: &str = "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases/tags/";
+const GITEE_API_TAG_PREFIX: &str =
+    "https://gitee.com/api/v5/repos/Bioszzz/plants-vs-plants/releases/tags/";
+const GITHUB_API_RELEASES: &str =
+    "https://api.github.com/repos/Bioszzz/plants-vs-plants/releases?per_page=100";
+const GITHUB_API_TAG_PREFIX: &str =
+    "https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/tags/";
+const SOURCE_GITEE: &str = "gitee";
+const SOURCE_GITHUB: &str = "github";
 const META_NAME: &str = "desktop.json";
 const SHELL_EXE_NAME: &str = "pvp-desktop.exe";
 const MAX_META_BYTES: usize = 2 * 1024 * 1024;
@@ -47,11 +58,13 @@ pub struct DesktopUpdate {
     pub available: bool,
     /// new_shell / body_only / latest / newer_local_shell / no_release / no_manifest
     pub reason: String,
-    /// 新版 exe 内容索引（缺失时客户端回退完整壳 zip）
+    /// 新版 exe 内容索引（缺失、失败或估算比完整壳 zip 大时清空并回退完整包）
     pub shell_manifest: String,
     pub shell_exe_size: u64,
     pub shell_exe_sha256: String,
     pub asset_urls: HashMap<String, String>,
+    /// check 阶段已下载并确认划算的壳索引 JSON，下载阶段复用，避免重复请求。
+    shell_manifest_json: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,15 +167,64 @@ pub fn cmp_version(a: &str, b: &str) -> Ordering {
     pa.cmp(&pb)
 }
 
-pub fn is_gitee_url(url: &str) -> bool {
-    if !url.starts_with("https://gitee.com/") {
+fn is_https_host_url(url: &str, host: &str) -> bool {
+    let prefix = format!("https://{}/", host);
+    if !url.starts_with(&prefix) {
         return false;
     }
-    let rest = &url["https://gitee.com/".len()..];
+    let rest = &url[prefix.len()..];
     if rest.is_empty() {
         return false;
     }
     !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub fn is_gitee_url(url: &str) -> bool {
+    is_https_host_url(url, "gitee.com")
+}
+
+pub fn is_github_url(url: &str) -> bool {
+    is_https_host_url(url, "github.com") || is_https_host_url(url, "api.github.com")
+}
+
+/// 更新元数据地址：Gitee 或 GitHub（含 api.github.com）。
+pub fn is_update_url(url: &str) -> bool {
+    is_gitee_url(url) || is_github_url(url)
+}
+
+/// 更新资产地址：gitee.com / github.com 下载地址，或 GitHub API 的附件入口
+/// （`api.github.com/.../releases/assets/<id>`，需带 `Accept: application/octet-stream`）。
+/// 普通 api 接口（如 releases 列表）仍不算资产地址。
+pub fn is_asset_url(url: &str) -> bool {
+    is_https_host_url(url, "gitee.com")
+        || is_https_host_url(url, "github.com")
+        || (is_https_host_url(url, "api.github.com")
+            && url.contains("/releases/assets/")
+            && !url.contains('?'))
+}
+
+/// 取资产的实际下载地址：GitHub 优先用 API 附件入口，避开可能被墙的 github.com。
+fn asset_url(a: &Value) -> Option<String> {
+    let raw = a
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() || raw.contains("/archive/") {
+        return None;
+    }
+    if is_https_host_url(raw, "github.com") {
+        if let Some(api) = a.get("url").and_then(|v| v.as_str()).map(str::trim) {
+            if api.contains("/releases/assets/") && is_asset_url(api) {
+                return Some(api.to_string());
+            }
+        }
+    }
+    if is_asset_url(raw) {
+        Some(raw.to_string())
+    } else {
+        None
+    }
 }
 
 fn is_release_tag(tag: &str) -> bool {
@@ -228,6 +290,59 @@ pub fn effective_channel(game_ver: &str, pref: &str) -> Option<&'static str> {
     }
 }
 
+/// 用户显式选择的更新源；没选过或文件内容非法返回空串（按默认 Gitee）。
+pub fn read_source_pref(root: &Path) -> String {
+    let path = root.join(".cache").join("update-source.txt");
+    let Ok(s) = fs::read_to_string(path) else {
+        return String::new();
+    };
+    let s = s.trim().to_lowercase();
+    if s == SOURCE_GITEE || s == SOURCE_GITHUB {
+        s
+    } else {
+        String::new()
+    }
+}
+
+/// 保存更新源偏好，供桌面壳和游戏本体更新器共用。
+pub fn write_source_pref(root: &Path, src: &str) -> Result<(), String> {
+    let src = src.trim().to_lowercase();
+    if src != SOURCE_GITEE && src != SOURCE_GITHUB {
+        return Err("更新源只能是 gitee 或 github".to_string());
+    }
+    let dir = root.join(".cache");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建更新缓存目录失败：{}", e))?;
+    let path = dir.join("update-source.txt");
+    let tmp = dir.join("update-source.txt.tmp");
+    fs::write(&tmp, format!("{}\n", src)).map_err(|e| format!("写入更新源失败：{}", e))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("保存更新源失败：{}", e))
+}
+
+/// 实际使用的更新源：显式偏好优先，否则默认 Gitee。
+pub fn effective_source(pref: &str) -> &'static str {
+    if pref.trim().eq_ignore_ascii_case(SOURCE_GITHUB) {
+        SOURCE_GITHUB
+    } else {
+        SOURCE_GITEE
+    }
+}
+
+fn releases_url(source: &str) -> &'static str {
+    if effective_source(source) == SOURCE_GITHUB {
+        GITHUB_API_RELEASES
+    } else {
+        GITEE_API_RELEASES
+    }
+}
+
+fn tag_url_prefix(source: &str) -> &'static str {
+    if effective_source(source) == SOURCE_GITHUB {
+        GITHUB_API_TAG_PREFIX
+    } else {
+        GITEE_API_TAG_PREFIX
+    }
+}
+
 /// 按当前版本与显式偏好从发行版列表挑最高版本：正式版默认只挑正式版，
 /// 测试版默认可挑预发布，也能升到最终正式版；草稿永远跳过。
 fn select_release<'a>(
@@ -279,14 +394,10 @@ fn asset_url_for(assets: &[Value], name: &str) -> Option<String> {
         if a.get("name").and_then(|v| v.as_str()) != Some(name) {
             continue;
         }
-        let url = a
-            .get("browser_download_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if is_gitee_url(url) && !url.contains("/archive/") {
-            return Some(url.to_string());
-        }
+        let Some(url) = asset_url(a) else {
+            continue;
+        };
+        return Some(url);
     }
     None
 }
@@ -414,12 +525,10 @@ pub fn parse_desktop_update(
         let Some(name) = a.get("name").and_then(|v| v.as_str()) else {
             continue;
         };
-        let Some(u) = a.get("browser_download_url").and_then(|v| v.as_str()) else {
+        let Some(u) = asset_url(a) else {
             continue;
         };
-        if is_gitee_url(u) && !u.contains("/archive/") {
-            asset_urls.insert(name.to_string(), u.to_string());
-        }
+        asset_urls.insert(name.to_string(), u);
     }
     let mut shell_manifest = meta
         .get("shell_manifest")
@@ -480,6 +589,7 @@ pub fn parse_desktop_update(
         shell_exe_size,
         shell_exe_sha256,
         asset_urls,
+        shell_manifest_json: None,
     })
 }
 
@@ -506,10 +616,10 @@ fn curl_stderr_tail(out: &std::process::Output) -> String {
 }
 
 fn curl_json(url: &str) -> Result<Value, String> {
-    if !is_gitee_url(url) {
-        return Err("更新地址不安全（只允许 https://gitee.com）".to_string());
+    if !is_update_url(url) {
+        return Err("更新地址不安全（只允许 Gitee / GitHub HTTPS）".to_string());
     }
-    let out = curl_output(&[
+    let mut args: Vec<&str> = vec![
         "-fsSL",
         "--connect-timeout",
         "8",
@@ -517,8 +627,19 @@ fn curl_json(url: &str) -> Result<Value, String> {
         "20",
         "-A",
         UA,
-        url,
-    ])?;
+        "-H",
+    ];
+    let accept = if is_https_host_url(url, "api.github.com") && url.contains("/releases/assets/") {
+        "Accept: application/octet-stream"
+    } else {
+        "Accept: application/json"
+    };
+    args.push(accept);
+    if is_github_url(url) {
+        args.extend(["-H", "X-GitHub-Api-Version: 2022-11-28"]);
+    }
+    args.push(url);
+    let out = curl_output(&args)?;
     if !out.status.success() {
         let tail = curl_stderr_tail(&out);
         return Err(if tail.is_empty() {
@@ -533,8 +654,19 @@ fn curl_json(url: &str) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("返回内容不是合法 JSON：{}", e))
 }
 
-/// 只读取壳索引并扫描当前 exe，估算真正要下载的分片字节数（不参与安装）。
-fn shell_index_download_size(info: &DesktopUpdate) -> Result<u64, String> {
+/// 壳索引只在确实比完整壳 zip 小时才值得走分片下载。
+fn should_use_shell_index(index_bytes: u64, zip_bytes: u64) -> bool {
+    index_bytes > 0 && (zip_bytes == 0 || index_bytes < zip_bytes)
+}
+
+pub fn uses_shell_index(info: &DesktopUpdate) -> bool {
+    !info.shell_manifest.is_empty()
+        && should_use_shell_index(info.download_size, info.shell_zip_size)
+}
+
+/// 读取壳索引并扫描当前 exe，估算真正要下载的分片字节数（不参与安装）；
+/// 返回估算大小与已下载的 manifest JSON，供后续下载阶段复用。
+fn shell_index_download_size(info: &DesktopUpdate) -> Result<(u64, Value), String> {
     if info.shell_manifest.is_empty() {
         return Err("没有内容索引".to_string());
     }
@@ -556,14 +688,21 @@ fn shell_index_download_size(info: &DesktopUpdate) -> Result<u64, String> {
     });
     let old = fs::read(&cur_exe).map_err(|e| format!("读取当前 exe 失败：{}", e))?;
     let need = needed_parts(&m, &old);
-    Ok(need.into_iter().map(|pid| m.parts[pid].size as u64).sum())
+    let bytes: u64 = need.into_iter().map(|pid| m.parts[pid].size as u64).sum();
+    Ok((bytes, raw))
 }
 
-pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdate, String> {
+pub fn check(
+    shell_ver: &str,
+    game_ver: &str,
+    pref: &str,
+    source_pref: &str,
+) -> Result<DesktopUpdate, String> {
     if effective_channel(game_ver, pref).is_none() {
         return Err("读不到有效的 VERSION，无法判断更新通道".to_string());
     }
-    let raw = curl_json(API_RELEASES)?;
+    let source = effective_source(source_pref);
+    let raw = curl_json(releases_url(source))?;
     let releases = raw
         .as_array()
         .ok_or_else(|| "发行版列表格式不对".to_string())?;
@@ -595,7 +734,7 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
             .unwrap_or("")
             .trim();
         if !tag.is_empty() {
-            let detail_url = format!("{}{}", API_TAG_PREFIX, tag);
+            let detail_url = format!("{}{}", tag_url_prefix(source), tag);
             release = curl_json(&detail_url)?;
         }
     }
@@ -631,16 +770,25 @@ pub fn check(shell_ver: &str, game_ver: &str, pref: &str) -> Result<DesktopUpdat
     let meta = curl_json(&meta_url)?;
     let mut info = parse_desktop_update(&release, &meta, shell_ver, game_ver)?;
     if info.available && !info.shell_manifest.is_empty() {
-        if let Ok(n) = shell_index_download_size(&info) {
-            info.download_size = n;
+        match shell_index_download_size(&info) {
+            Ok((n, raw)) if should_use_shell_index(n, info.shell_zip_size) => {
+                info.download_size = n;
+                info.shell_manifest_json = Some(raw);
+            }
+            _ => {
+                // 当前源没提供壳索引、索引失效，或索引比完整壳 zip 还大：直接走 zip。
+                info.shell_manifest.clear();
+                info.shell_manifest_json = None;
+                info.download_size = info.shell_zip_size;
+            }
         }
     }
     Ok(info)
 }
 
 pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<DownloadedUpdate, String> {
-    if !is_gitee_url(&info.shell_zip_url) {
-        return Err("更新包地址不安全（只允许 https://gitee.com）".to_string());
+    if !is_asset_url(&info.shell_zip_url) {
+        return Err("更新包地址不安全（只允许 Gitee / GitHub HTTPS）".to_string());
     }
     if !valid_shell_zip_name(&info.shell_zip_name) {
         return Err("桌面壳更新包文件名不合法".to_string());
@@ -654,8 +802,8 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
     if stage_root.exists() {
         fs::remove_dir_all(&stage_root).map_err(|e| format!("清理旧更新缓存失败：{}", e))?;
     }
-    // 优先按 exe 内容索引差分：复用本机已有块，只下载缺失分片；失败再回退完整壳 zip。
-    if !info.shell_manifest.is_empty() {
+    // 只有壳索引确实比完整壳 zip 小时才走差分；否则 1 次请求下载完整壳 zip。
+    if uses_shell_index(info) {
         if let Ok(stage) = try_shell_by_index(root, info, &stage_root) {
             return Ok(DownloadedUpdate {
                 stage_content: stage,
@@ -675,8 +823,11 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
         "180",
         "-A",
         UA,
-        "-o",
-    ])
+    ]);
+    if is_https_host_url(&info.shell_zip_url, "api.github.com") {
+        cmd.args(["-H", "Accept: application/octet-stream"]);
+    }
+    cmd.arg("-o")
     .arg(&part_path)
     .arg(&info.shell_zip_url)
     .stdin(Stdio::null())
@@ -1196,10 +1347,10 @@ fn rebuild_from_index(
 }
 
 fn curl_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    if !is_gitee_url(url) {
-        return Err("更新地址不安全（只允许 https://gitee.com）".to_string());
+    if !is_update_url(url) {
+        return Err("更新地址不安全（只允许 Gitee / GitHub HTTPS）".to_string());
     }
-    let out = curl_output(&[
+    let mut args: Vec<&str> = vec![
         "-fsSL",
         "--connect-timeout",
         "10",
@@ -1207,8 +1358,12 @@ fn curl_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         "120",
         "-A",
         UA,
-        url,
-    ])?;
+    ];
+    if is_https_host_url(url, "api.github.com") {
+        args.extend(["-H", "Accept: application/octet-stream"]);
+    }
+    args.push(url);
+    let out = curl_output(&args)?;
     if !out.status.success() {
         let tail = curl_stderr_tail(&out);
         return Err(if tail.is_empty() {
@@ -1231,13 +1386,16 @@ fn try_shell_by_index(
     if info.shell_manifest.is_empty() {
         return Err("没有内容索引".to_string());
     }
-    let murl = info
-        .asset_urls
-        .get(&info.shell_manifest)
-        .ok_or_else(|| "发行版缺少壳索引".to_string())?;
-    let mdata = curl_bytes(murl, 2 * 1024 * 1024)?;
-    let raw: Value =
-        serde_json::from_slice(&mdata).map_err(|e| format!("壳索引不是合法 JSON：{}", e))?;
+    let raw = if let Some(cached) = info.shell_manifest_json.clone() {
+        cached
+    } else {
+        let murl = info
+            .asset_urls
+            .get(&info.shell_manifest)
+            .ok_or_else(|| "发行版缺少壳索引".to_string())?;
+        let mdata = curl_bytes(murl, 2 * 1024 * 1024)?;
+        serde_json::from_slice(&mdata).map_err(|e| format!("壳索引不是合法 JSON：{}", e))?
+    };
     let m = parse_index_manifest(&raw)?;
     if m.size as u64 != info.shell_exe_size
         || (!info.shell_exe_sha256.is_empty() && m.sha256 != info.shell_exe_sha256)
@@ -1783,6 +1941,15 @@ mod tests {
         assert_eq!(read_channel_pref(&pref_dir), "stable");
         assert!(write_channel_pref(&pref_dir, "auto").is_err());
         assert_eq!(read_channel_pref(&pref_dir), "stable");
+        assert_eq!(read_source_pref(&pref_dir), "");
+        assert_eq!(effective_source(""), "gitee");
+        assert_eq!(effective_source("github"), "github");
+        assert!(write_source_pref(&pref_dir, "github").is_ok());
+        assert_eq!(read_source_pref(&pref_dir), "github");
+        assert!(write_source_pref(&pref_dir, "gitee").is_ok());
+        assert_eq!(read_source_pref(&pref_dir), "gitee");
+        assert!(write_source_pref(&pref_dir, "ftp").is_err());
+        assert_eq!(read_source_pref(&pref_dir), "gitee");
         let _ = std::fs::remove_dir_all(&pref_dir);
         assert!(APPLY_PS1.contains("desktop-update-backup-"));
         assert!(APPLY_PS1.contains("已回滚旧版本"));
@@ -1797,6 +1964,16 @@ mod tests {
         assert!(!is_gitee_url("https://gitee.com.evil.example/x.zip"));
         assert!(!is_gitee_url("https://gitee.com/"));
         assert!(!is_gitee_url("https://gitee.com/a b.zip"));
+        assert!(is_github_url("https://api.github.com/repos/Bioszzz/plants-vs-plants/releases?per_page=100"));
+        assert!(is_github_url("https://github.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0/x.zip"));
+        assert!(is_update_url("https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/tags/v1.0.0"));
+        assert!(is_asset_url("https://github.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0/desktop.json"));
+        assert!(is_asset_url("https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/assets/123"));
+        assert!(!is_asset_url("https://api.github.com/repos/Bioszzz/plants-vs-plants/releases"));
+        assert!(!is_github_url("http://github.com/x"));
+        assert!(!is_github_url("https://github.com.evil.example/x.zip"));
+        assert!(!is_github_url("https://evil.example/github.com/x.zip"));
+        assert!(!is_github_url("https://api.github.com/"));
     }
 
     #[test]
@@ -1867,6 +2044,65 @@ mod tests {
         let old = parse_desktop_update(&release, &old_meta, "0.1.0", "v0.86").unwrap();
         assert!(!old.available);
         assert_eq!(old.reason, "no_manifest");
+    }
+
+    #[test]
+    fn shell_index_only_when_smaller_and_missing_falls_back_to_zip() {
+        assert!(!should_use_shell_index(1695744, 628427));
+        assert!(should_use_shell_index(148828, 628427));
+        assert!(!should_use_shell_index(0, 628427));
+
+        let mut u = DesktopUpdate {
+            shell_manifest: "plant-vs-plant-shell-0.1.5-test.6.manifest.json".to_string(),
+            shell_zip_size: 628427,
+            download_size: 1695744,
+            ..Default::default()
+        };
+        assert!(!uses_shell_index(&u), "索引比壳 zip 大时不应走索引");
+        u.download_size = 148828;
+        assert!(uses_shell_index(&u));
+        u.shell_manifest.clear();
+        assert!(!uses_shell_index(&u), "没有壳索引时应走完整 zip");
+
+        // Gitee 不再上传壳索引附件：desktop.json 仍可引用它，但解析时发现资产缺失
+        // 必须自动清空 shell_manifest 并回退完整壳 zip。
+        let release = json!({
+            "tag_name": "v1.0.0-test.6",
+            "assets": [
+                {"name": "desktop.json", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0-test.6/desktop.json"},
+                {"name": "plant-vs-plant-shell-0.1.5-test.6.zip", "browser_download_url": "https://gitee.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0-test.6/plant-vs-plant-shell-0.1.5-test.6.zip", "size": 628427}
+            ]
+        });
+        let meta = json!({
+            "shell_version": "0.1.5-test.6",
+            "game_version": "v1.0.0-test.6",
+            "shell_zip": "plant-vs-plant-shell-0.1.5-test.6.zip",
+            "shell_size": 628427,
+            "shell_sha256": "a".repeat(64),
+            "shell_manifest": "plant-vs-plant-shell-0.1.5-test.6.manifest.json",
+            "shell_exe_size": 1695744,
+            "shell_exe_sha256": "b".repeat(64)
+        });
+        let u = parse_desktop_update(&release, &meta, "0.1.5-test.5", "v1.0.0-test.5").unwrap();
+        assert!(u.available);
+        assert!(u.shell_manifest.is_empty());
+        assert_eq!(u.download_size, u.shell_zip_size);
+
+        // GitHub 仍有壳索引：解析时保留，交给后续估算是否划算。
+        let gh_release = json!({
+            "tag_name": "v1.0.0-test.6",
+            "assets": [
+                {"name": "desktop.json", "browser_download_url": "https://github.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0-test.6/desktop.json", "url": "https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/assets/927732178"},
+                {"name": "plant-vs-plant-shell-0.1.5-test.6.zip", "browser_download_url": "https://github.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0-test.6/plant-vs-plant-shell-0.1.5-test.6.zip", "url": "https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/assets/927732179", "size": 628427},
+                {"name": "plant-vs-plant-shell-0.1.5-test.6.manifest.json", "browser_download_url": "https://github.com/Bioszzz/plants-vs-plants/releases/download/v1.0.0-test.6/plant-vs-plant-shell-0.1.5-test.6.manifest.json", "url": "https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/assets/927732180", "size": 1000}
+            ]
+        });
+        let gu = parse_desktop_update(&gh_release, &meta, "0.1.5-test.5", "v1.0.0-test.5").unwrap();
+        assert!(gu.available);
+        assert_eq!(gu.shell_manifest, "plant-vs-plant-shell-0.1.5-test.6.manifest.json");
+        assert!(gu.shell_zip_url.starts_with("https://api.github.com/repos/Bioszzz/plants-vs-plants/releases/assets/"));
+        assert!(gu.asset_urls.values().all(|u| is_asset_url(u)));
+        assert!(gu.asset_urls.values().all(|u| u.starts_with("https://api.github.com/")));
     }
 
     #[test]
@@ -1945,7 +2181,11 @@ mod tests {
     #[test]
     #[ignore]
     fn live_check_and_stage() {
-        let info = check("0.1.0", "v0.86", "").expect("live check should succeed");
+        let source = std::env::var("PVP_UPDATE_SOURCE").unwrap_or_default();
+        let game = std::env::var("PVP_UPDATE_GAME").unwrap_or_else(|_| "v1.0.0-test.5".to_string());
+        let pref = std::env::var("PVP_UPDATE_CHANNEL").unwrap_or_else(|_| "test".to_string());
+        let info = check("0.1.5-test.5", &game, &pref, &source)
+            .expect("live check should succeed");
         assert!(info.available, "unexpected latest: {:?}", info);
         let tmp = std::env::temp_dir().join(format!("pvp-update-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);

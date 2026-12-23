@@ -139,14 +139,13 @@ def _ver_key(v):
 
 
 def check_latest_release(timeout=6, current=None, pref=None):
-    """问 Gitee 要当前更新通道（稳定 / 测试）可用的最高发行版。
+    """按所选更新源（Gitee / GitHub）要当前更新通道可用的最高发行版。
 
     返回 (latest, err, notes, asset_url, asset_size)。拿到就 err=None；
     notes = 该发行版的说明正文（可能为空串）；
     asset_url = 那个 zip 的下载地址（没有 zip 时为空串）。
 
-    ★ 为什么不用 GitHub：那个仓库是私有的，匿名请求一律 404（连自己的 Release
-      也查不到）。详见上面常量区的说明。
+    ★ 更新源存在 `.cache/update-source.txt`（默认 Gitee，可在设置页切 GitHub）。
     ★ 三种失败要分开说，别都糊成"网络不通"：
         404            → 发布页上还没有任何发行版（不是错，是还没发）
         其它 HTTP      → 服务端问题
@@ -299,17 +298,19 @@ def update_check():
     **只做比较，不下载任何东西**（下载/安装是下面 install_update 的事）。"""
     cur = read_version()
     pref = updater.read_channel_pref(paths.DATA_ROOT)
+    src = updater.effective_source(updater.read_source_pref())
+    page = updater.source_api(src, "page")
     ch = updater.effective_channel(cur, pref)
     if not ch:
         return {"ok": False, "err": "读不到有效的 VERSION，无法判断更新通道",
-                "version": cur, "page": RELEASES_PAGE}
+                "version": cur, "page": page}
     latest, err, notes, asset_url, asset_size = check_latest_release(
         current=cur, pref=pref)
     if err:
-        return {"ok": False, "err": err, "version": cur, "page": RELEASES_PAGE}
+        return {"ok": False, "err": err, "version": cur, "page": page}
     has = _ver_key(latest) > _ver_key(cur)
     return {"ok": True, "has_update": has,
-            "version": cur, "latest": latest, "page": RELEASES_PAGE,
+            "version": cur, "latest": latest, "page": page,
             "channel": ch, "channel_pref": pref,
             # 【v0.65】把发行版说明也带上：前端只显示一行摘要，免得玩家还得点出去看
             "notes": notes,
