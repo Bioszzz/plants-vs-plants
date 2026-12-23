@@ -1835,8 +1835,11 @@ def check_info_payload(base=None, pref=None):
     return payload
 
 
-def install_latest_payload(base=None, pref=None):
-    """桌面壳「更新本体」用：检查并安装，优先增量补丁，失败回退完整包。"""
+def install_latest_payload(base=None, pref=None, progress=None):
+    """桌面壳/安卓桥接「更新本体」用：检查并安装，优先增量补丁，失败回退完整包。
+
+    progress(done, total) 可选：下载阶段逐块回调，桌面壳浮窗用它画进度条。
+    """
     base = base or BASE_DIR
     cur = read_version(base)
     if pref is None:
@@ -1859,7 +1862,7 @@ def install_latest_payload(base=None, pref=None):
         payload["err"] = "这个发行版没有可用的更新包"
         return payload
     try:
-        res = install_update(info, base=base, cur=cur)
+        res = install_update(info, base=base, cur=cur, progress=progress)
     except Exception as exc:                           # noqa: BLE001
         payload["err"] = "%s: %s" % (type(exc).__name__, exc)
         return payload

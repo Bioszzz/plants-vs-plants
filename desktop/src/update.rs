@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -786,7 +786,23 @@ pub fn check(
     Ok(info)
 }
 
-pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<DownloadedUpdate, String> {
+pub type ProgressSink<'a> = &'a (dyn Fn(Option<u32>, &str) + Send + Sync + 'a);
+
+fn emit_progress(progress: Option<ProgressSink<'_>>, percent: Option<u32>, label: &str) {
+    if let Some(cb) = progress {
+        cb(percent, label);
+    }
+}
+
+fn kb_ceil(n: u64) -> u64 {
+    (n + 1023) / 1024
+}
+
+fn download_and_stage_impl(
+    root: &Path,
+    info: &DesktopUpdate,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<DownloadedUpdate, String> {
     if !is_asset_url(&info.shell_zip_url) {
         return Err("更新包地址不安全（只允许 Gitee / GitHub HTTPS）".to_string());
     }
@@ -804,11 +820,12 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
     }
     // 只有壳索引确实比完整壳 zip 小时才走差分；否则 1 次请求下载完整壳 zip。
     if uses_shell_index(info) {
-        if let Ok(stage) = try_shell_by_index(root, info, &stage_root) {
+        if let Ok(stage) = try_shell_by_index(root, info, &stage_root, progress) {
             return Ok(DownloadedUpdate {
                 stage_content: stage,
             });
         }
+        emit_progress(progress, None, "分片更新失败，改为下载完整包…");
         if stage_root.exists() {
             let _ = fs::remove_dir_all(&stage_root);
         }
@@ -827,20 +844,55 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
     if is_https_host_url(&info.shell_zip_url, "api.github.com") {
         cmd.args(["-H", "Accept: application/octet-stream"]);
     }
-    cmd.arg("-o")
-    .arg(&part_path)
-    .arg(&info.shell_zip_url)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
+    cmd.arg(&info.shell_zip_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| {
+    emit_progress(progress, Some(0), "准备下载壳更新包…");
+    let mut child = cmd.spawn().map_err(|e| {
         format!(
             "无法运行 curl.exe（需要 Windows 10 1803 及以上）：{}",
             e
         )
     })?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法读取下载数据流".to_string())?;
+    let mut part = fs::File::create(&part_path).map_err(|e| format!("创建下载临时文件失败：{}", e))?;
+    let mut got_bytes = 0u64;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = stdout
+            .read(&mut buf)
+            .map_err(|e| format!("读取下载数据失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        part.write_all(&buf[..n])
+            .map_err(|e| format!("写入下载临时文件失败：{}", e))?;
+        got_bytes += n as u64;
+        let (pct, label) = if info.shell_zip_size > 0 {
+            let pct = ((got_bytes.min(info.shell_zip_size) * 100) / info.shell_zip_size) as u32;
+            (
+                Some(pct.min(100)),
+                format!(
+                    "下载壳更新包 {}%（{} / {} KB）",
+                    pct.min(100),
+                    kb_ceil(got_bytes),
+                    kb_ceil(info.shell_zip_size)
+                ),
+            )
+        } else {
+            (None, format!("下载壳更新包 {} KB", kb_ceil(got_bytes)))
+        };
+        emit_progress(progress, pct, &label);
+    }
+    drop(stdout);
+    drop(part);
+    let out = child.wait_with_output().map_err(|e| format!("等待下载结束失败：{}", e))?;
     if !out.status.success() {
         let _ = fs::remove_file(&part_path);
         let tail = curl_stderr_tail(&out);
@@ -850,6 +902,7 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
             format!("下载失败：{}", tail)
         });
     }
+    emit_progress(progress, None, "正在校验并解压更新包…");
     let meta = fs::metadata(&part_path).map_err(|e| format!("读不到下载的更新包：{}", e))?;
     if meta.len() == 0 {
         let _ = fs::remove_file(&part_path);
@@ -876,6 +929,15 @@ pub fn download_and_stage(root: &Path, info: &DesktopUpdate) -> Result<Downloade
     let _ = fs::remove_file(&zip_path);
     fs::rename(&part_path, &zip_path).map_err(|e| format!("保存更新包失败：{}", e))?;
     Ok(DownloadedUpdate { stage_content })
+}
+
+/// 下载桌面壳更新包并暂存；progress 回调传 None 表示不确定进度，Some(0..100) 为百分比。
+pub fn download_and_stage_with_progress(
+    root: &Path,
+    info: &DesktopUpdate,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<DownloadedUpdate, String> {
+    download_and_stage_impl(root, info, progress)
 }
 
 fn validate_shell_zip_entries(listing: &str) -> Result<(), String> {
@@ -1382,10 +1444,12 @@ fn try_shell_by_index(
     root: &Path,
     info: &DesktopUpdate,
     stage_root: &Path,
+    progress: Option<ProgressSink<'_>>,
 ) -> Result<PathBuf, String> {
     if info.shell_manifest.is_empty() {
         return Err("没有内容索引".to_string());
     }
+    emit_progress(progress, None, "读取壳索引…");
     let raw = if let Some(cached) = info.shell_manifest_json.clone() {
         cached
     } else {
@@ -1406,6 +1470,17 @@ fn try_shell_by_index(
     let old = fs::read(&cur_exe).map_err(|e| format!("读取当前 exe 失败：{}", e))?;
     let need = needed_parts(&m, &old);
     let pids: Vec<usize> = need.into_iter().collect();
+    let total_bytes: u64 = pids.iter().map(|pid| m.parts[*pid].size as u64).sum();
+    let mut done_bytes = 0u64;
+    if total_bytes == 0 {
+        emit_progress(progress, None, "正在校验并合成新壳…");
+    } else {
+        emit_progress(
+            progress,
+            Some(0),
+            &format!("下载壳分片 0%（0 / {} KB）", kb_ceil(total_bytes)),
+        );
+    }
     let mut part_data = HashMap::new();
     // 分片之间互相独立：固定 8 路并发，把 Gitee 单请求约 2 秒的等待藏起来。
     for wave in pids.chunks(IDX_DOWNLOAD_WORKERS) {
@@ -1439,9 +1514,24 @@ fn try_shell_by_index(
         });
         for r in results {
             let (pid, data) = r?;
+            done_bytes += data.len() as u64;
             part_data.insert(pid, data);
+            if total_bytes > 0 {
+                let pct = ((done_bytes.min(total_bytes) * 100) / total_bytes) as u32;
+                emit_progress(
+                    progress,
+                    Some(pct.min(100)),
+                    &format!(
+                        "下载壳分片 {}%（{} / {} KB）",
+                        pct.min(100),
+                        kb_ceil(done_bytes),
+                        kb_ceil(total_bytes)
+                    ),
+                );
+            }
         }
     }
+    emit_progress(progress, None, "正在校验并合成新壳…");
     let exe = rebuild_from_index(&old, &m, &part_data)?;
     if exe.len() < 2 || &exe[..2] != b"MZ" {
         return Err("按索引合成的新 exe 不是有效 Windows 程序".to_string());
@@ -1690,6 +1780,15 @@ root = os.getcwd()
 def emit(payload):
     print(json.dumps(payload, ensure_ascii=False))
 
+def emit_progress(done, total):
+    try:
+        d = int(done or 0)
+        t = int(total or 0)
+    except Exception:
+        d, t = 0, 0
+    sys.stdout.write('@@PROGRESS@@' + json.dumps({'done': d, 'total': t}) + '\n')
+    sys.stdout.flush()
+
 def legacy_check(u, root):
     cur = u.read_version(root)
     pref = u.read_channel_pref(root)
@@ -1716,7 +1815,7 @@ def legacy_check(u, root):
     })
     return p
 
-def legacy_install(u, root):
+def legacy_install(u, root, progress=None):
     cur = u.read_version(root)
     pref = u.read_channel_pref(root)
     ch = u.effective_channel(cur, pref)
@@ -1743,7 +1842,10 @@ def legacy_install(u, root):
         p['err'] = '这个发行版没有可用的更新包'
         return p
     try:
-        res = u.install_update(info, base=root, cur=cur)
+        try:
+            res = u.install_update(info, base=root, cur=cur, progress=progress)
+        except TypeError:
+            res = u.install_update(info, base=root, cur=cur)
     except Exception as exc:
         p['err'] = '%s: %s' % (type(exc).__name__, exc)
         return p
@@ -1773,15 +1875,23 @@ try:
             p = legacy_check(u, root)
     else:
         if hasattr(u, 'install_latest_payload'):
-            p = u.install_latest_payload(base=root)
+            try:
+                p = u.install_latest_payload(base=root, progress=emit_progress)
+            except TypeError:
+                p = u.install_latest_payload(base=root)
         else:
-            p = legacy_install(u, root)
+            p = legacy_install(u, root, emit_progress)
     emit(p)
 except Exception as exc:
     emit({'ok': False, 'err': '%s: %s' % (type(exc).__name__, exc)})
 "#;
 
-fn python_update_json(root: &Path, python: &str, flag: &str) -> Result<Value, String> {
+fn python_update_json_progress(
+    root: &Path,
+    python: &str,
+    flag: &str,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<Value, String> {
     let mut cmd = Command::new(python);
     cmd.current_dir(root)
         .arg("-c")
@@ -1794,17 +1904,53 @@ fn python_update_json(root: &Path, python: &str, flag: &str) -> Result<Value, St
         .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("无法启动 Python 更新器（{}）：{}", python, e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let line = stdout
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| l.starts_with('{'))
-        .unwrap_or("");
-    if line.is_empty() {
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法读取 Python 更新器输出".to_string())?;
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut result_line = String::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("读取 Python 更新器输出失败：{}", e))?;
+        if n == 0 {
+            break;
+        }
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("@@PROGRESS@@") {
+            if let Ok(v) = serde_json::from_str::<Value>(rest.trim()) {
+                let done = v.get("done").and_then(|x| x.as_u64()).unwrap_or(0);
+                let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+                let (pct, label) = if total > 0 {
+                    let pct = ((done.min(total) * 100) / total) as u32;
+                    (
+                        Some(pct.min(100)),
+                        format!(
+                            "下载游戏本体 {}%（{} / {} KB）",
+                            pct.min(100),
+                            kb_ceil(done),
+                            kb_ceil(total)
+                        ),
+                    )
+                } else {
+                    (None, format!("下载游戏本体 {} KB", kb_ceil(done)))
+                };
+                emit_progress(progress, pct, &label);
+            }
+        } else if t.starts_with('{') {
+            result_line = t.to_string();
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 Python 更新器结束失败：{}", e))?;
+    if result_line.is_empty() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let tail: String = stderr.trim().replace(['\r', '\n'], " ").chars().take(220).collect();
         return Err(if tail.is_empty() {
@@ -1813,12 +1959,16 @@ fn python_update_json(root: &Path, python: &str, flag: &str) -> Result<Value, St
             format!("Python 更新器没有返回结果：{}", tail)
         });
     }
-    serde_json::from_str::<Value>(line).map_err(|e| {
+    serde_json::from_str::<Value>(&result_line).map_err(|e| {
         format!(
             "Python 更新器返回的内容无法解析：{}",
             e
         )
     })
+}
+
+fn python_update_json(root: &Path, python: &str, flag: &str) -> Result<Value, String> {
+    python_update_json_progress(root, python, flag, None)
 }
 
 fn payload_err(v: &Value) -> String {
@@ -1853,8 +2003,12 @@ pub fn body_check(root: &Path, python: &str) -> Result<BodyUpdateInfo, String> {
     })
 }
 
-pub fn body_install(root: &Path, python: &str) -> Result<BodyInstallResult, String> {
-    let v = python_update_json(root, python, "--json-install")?;
+pub fn body_install_with_progress(
+    root: &Path,
+    python: &str,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<BodyInstallResult, String> {
+    let v = python_update_json_progress(root, python, "--json-install", progress)?;
     if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
         return Err(payload_err(&v));
     }
@@ -1874,6 +2028,7 @@ pub fn body_install(root: &Path, python: &str) -> Result<BodyInstallResult, Stri
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Mutex;
 
     #[test]
     fn version_compare() {
@@ -2176,6 +2331,38 @@ mod tests {
         assert!(same_need.is_empty());
     }
 
+    #[test]
+    fn python_install_progress_streams_percent() {
+        let dir = std::env::temp_dir().join(format!("pvp_prog_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src").join("updater.py"),
+            r#"
+def install_latest_payload(base=None, pref=None, progress=None):
+    if progress:
+        progress(50, 100)
+        progress(100, 100)
+    return {'ok': True, 'from': 'v1', 'to': 'v2', 'backup': '', 'files': 1,
+            'backup_files': 0, 'via': 'full', 'fallback': False,
+            'patch_err': '', 'channel': 'test'}
+"#,
+        )
+        .unwrap();
+        let seen = Mutex::new(Vec::<(Option<u32>, String)>::new());
+        let cb = |pct: Option<u32>, label: &str| {
+            seen.lock().unwrap().push((pct, label.to_string()));
+        };
+        let r = body_install_with_progress(&dir, "python", Some(&cb)).unwrap();
+        assert_eq!(r.to, "v2");
+        let events = seen.lock().unwrap().clone();
+        assert_eq!(events.len(), 2, "events={:?}", events);
+        assert_eq!(events[0].0, Some(50));
+        assert!(events[0].1.contains("50%"), "label={}", events[0].1);
+        assert_eq!(events[1].0, Some(100));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// 手动联网验收入口：`cargo test --release live_check_and_stage -- --ignored --nocapture`
     /// 需要 Gitee 最新发行版已带 desktop.json 与桌面包；默认不跑，不拖慢日常测试。
     #[test]
@@ -2190,13 +2377,20 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("pvp-update-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
-        let d = download_and_stage(&tmp, &info).expect("download and stage should succeed");
+        let seen = Mutex::new(Vec::new());
+        let cb = |pct: Option<u32>, label: &str| {
+            println!("progress {:?} {}", pct, label);
+            seen.lock().unwrap().push((pct, label.to_string()));
+        };
+        let d = download_and_stage_with_progress(&tmp, &info, Some(&cb))
+            .expect("download and stage should succeed");
         assert!(d.stage_content.join(SHELL_EXE_NAME).is_file());
         assert_eq!(
             fs::read_dir(&d.stage_content).unwrap().count(),
             1,
             "壳更新包解压后只能有 exe"
         );
+        assert!(!seen.lock().unwrap().is_empty(), "should report progress");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

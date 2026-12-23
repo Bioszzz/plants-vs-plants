@@ -337,6 +337,9 @@
       var st = byId('upd-modal-status');
       var ver = byId('upd-modal-ver');
       var detail = byId('upd-modal-detail');
+      var prog = byId('upd-modal-prog');
+      var progLabel = byId('upd-modal-prog-label');
+      var progBar = byId('upd-modal-prog-bar');
       var notes = byId('upd-modal-notes');
       var p = byId('upd-modal-primary');
       var sec = byId('upd-modal-secondary');
@@ -348,6 +351,29 @@
       }
       if (ver) ver.textContent = m.version_text || '';
       if (detail) detail.textContent = m.detail || '';
+      if (prog) {
+        var pr = m.progress;
+        if (pr && pr.show) {
+          prog.classList.add('show');
+          if (progLabel) progLabel.textContent = pr.label || '';
+          if (progBar) {
+            if (pr.indeterminate) {
+              progBar.classList.add('indet');
+              progBar.style.width = '35%';
+            } else {
+              progBar.classList.remove('indet');
+              var pct = Math.max(0, Math.min(100, Number(pr.percent) || 0));
+              progBar.style.width = pct + '%';
+            }
+          }
+        } else {
+          prog.classList.remove('show');
+          if (progBar) {
+            progBar.classList.remove('indet');
+            progBar.style.width = '0%';
+          }
+        }
+      }
       if (notes) notes.textContent = m.notes || '';
       modalPrimaryAction = m.primary ? m.primary.action : null;
       modalSecondaryAction = m.secondary ? m.secondary.action : null;

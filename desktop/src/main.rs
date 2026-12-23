@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use tao::{
@@ -219,6 +219,7 @@ enum UserEvent {
     UpdateDownloaded(Result<update::DownloadedUpdate, String>),
     BodyChecked(Result<update::BodyUpdateInfo, String>),
     BodyInstalled(Result<update::BodyInstallResult, String>),
+    Progress(Option<u32>, String),
 }
 
 /// 设置页「关于与更新」里的桌面壳状态机。
@@ -702,6 +703,8 @@ struct App {
     body_info: Option<update::BodyUpdateInfo>,
     body_done: Option<update::BodyInstallResult>,
     update_modal: Option<UpdateModalMode>,
+    /// 当前浮动更新框的下载进度：(None = 不确定进度，Some(0..100) = 百分比), 标签文字
+    progress: Option<(Option<u32>, String)>,
     channel_switched: bool,
     source_switched: bool,
     shell_success: Option<(String, String)>,
@@ -930,6 +933,15 @@ impl App {
         let mut primary: Option<(&str, &str)> = None;
         let mut secondary: Option<(&str, &str)> = None;
         let mut closable = true;
+        let mut progress: Option<serde_json::Value> = None;
+        let progress_obj = |percent: Option<u32>, label: &str| -> serde_json::Value {
+            serde_json::json!({
+                "show": true,
+                "indeterminate": percent.is_none(),
+                "percent": percent.unwrap_or(0).min(100),
+                "label": label,
+            })
+        };
         let commit_line = |commit: &str, subject: &str| -> String {
             let c = commit.trim();
             if c.is_empty() {
@@ -957,6 +969,7 @@ impl App {
                     UpdateUiState::Checking => {
                         status = "正在检查更新…";
                         kind = "loading";
+                        progress = Some(progress_obj(None, "正在检查更新…"));
                         primary = Some(("cancel", "取消"));
                     }
                     UpdateUiState::UpToDate => {
@@ -1022,6 +1035,11 @@ impl App {
                     UpdateUiState::Downloading => {
                         status = "正在下载并校验…";
                         kind = "loading";
+                        let (pct, label) = self
+                            .progress
+                            .clone()
+                            .unwrap_or((None, "正在准备下载…".to_string()));
+                        progress = Some(progress_obj(pct, &label));
                         if let Some(i) = self.update_info.as_ref() {
                             version_text = format!("桌面壳 {} → {}", shell, i.shell_version);
                             notes = i.notes.clone();
@@ -1072,6 +1090,7 @@ impl App {
                     BodyUiState::Checking => {
                         status = "正在检查更新…";
                         kind = "loading";
+                        progress = Some(progress_obj(None, "正在检查更新…"));
                         primary = Some(("cancel", "取消"));
                     }
                     BodyUiState::UpToDate => {
@@ -1118,6 +1137,11 @@ impl App {
                     BodyUiState::Updating => {
                         status = "正在更新游戏本体…";
                         kind = "loading";
+                        let (pct, label) = self
+                            .progress
+                            .clone()
+                            .unwrap_or((None, "正在准备更新…".to_string()));
+                        progress = Some(progress_obj(pct, &label));
                         if let Some(i) = self.body_info.as_ref() {
                             version_text = format!("游戏 {} → {}", game, i.latest);
                             notes = i.notes.clone();
@@ -1180,6 +1204,7 @@ impl App {
             "primary": action_json(primary),
             "secondary": action_json(secondary),
             "closable": closable,
+            "progress": progress,
         })
     }
 
@@ -1278,6 +1303,7 @@ impl App {
             }
         }
         self.update_modal = None;
+        self.progress = None;
         self.push_update_state();
     }
 
@@ -1299,6 +1325,7 @@ impl App {
         self.update_err.clear();
         self.update_info = None;
         self.update_downloaded = None;
+        self.progress = None;
         self.log("update_check");
         self.push_update_state();
         let proxy = self.proxy.clone();
@@ -1327,6 +1354,7 @@ impl App {
         self.body_err.clear();
         self.body_info = None;
         self.body_done = None;
+        self.progress = None;
         self.log("body_update_check");
         self.push_update_state();
         let proxy = self.proxy.clone();
@@ -1463,17 +1491,36 @@ impl App {
         self.update_state = UpdateUiState::Downloading;
         self.update_err.clear();
         self.update_downloaded = None;
+        self.progress = Some((None, "正在准备下载…".to_string()));
         self.log(&format!(
             "update_download_start shell_zip={}",
             info.shell_zip_name
         ));
         self.push_update_state();
         let proxy = self.proxy.clone();
+        let progress_proxy = Arc::new(Mutex::new(self.proxy.clone()));
         let root = self.root.clone();
         std::thread::spawn(move || {
-            let res = update::download_and_stage(&root, &info);
+            let cb = move |percent: Option<u32>, label: &str| {
+                if let Ok(g) = progress_proxy.lock() {
+                    let _ = g.send_event(UserEvent::Progress(percent, label.to_string()));
+                }
+            };
+            let res = update::download_and_stage_with_progress(&root, &info, Some(&cb));
             let _ = proxy.send_event(UserEvent::UpdateDownloaded(res));
         });
+    }
+
+    fn on_progress(&mut self, percent: Option<u32>, label: String) {
+        let active = (self.update_modal == Some(UpdateModalMode::Shell)
+            && self.update_state == UpdateUiState::Downloading)
+            || (self.update_modal == Some(UpdateModalMode::Body)
+                && self.body_state == BodyUiState::Updating);
+        if !active {
+            return;
+        }
+        self.progress = Some((percent.map(|p| p.min(100)), label));
+        self.push_update_state();
     }
 
     fn on_update_downloaded(&mut self, res: Result<update::DownloadedUpdate, String>) {
@@ -1520,16 +1567,23 @@ impl App {
         self.body_state = BodyUiState::Updating;
         self.body_err.clear();
         self.body_done = None;
+        self.progress = Some((None, "正在准备更新…".to_string()));
         self.log(&format!(
             "body_update_start {}->{}",
             info.version, info.latest
         ));
         self.push_update_state();
         let proxy = self.proxy.clone();
+        let progress_proxy = Arc::new(Mutex::new(self.proxy.clone()));
         let root = self.root.clone();
         let python = find_python();
         std::thread::spawn(move || {
-            let res = update::body_install(&root, &python);
+            let cb = move |percent: Option<u32>, label: &str| {
+                if let Ok(g) = progress_proxy.lock() {
+                    let _ = g.send_event(UserEvent::Progress(percent, label.to_string()));
+                }
+            };
+            let res = update::body_install_with_progress(&root, &python, Some(&cb));
             let _ = proxy.send_event(UserEvent::BodyInstalled(res));
         });
     }
@@ -2429,6 +2483,7 @@ fn main() -> wry::Result<()> {
         body_info: None,
         body_done: None,
         update_modal: None,
+        progress: None,
         channel_switched: false,
         source_switched: false,
         shell_success: None,
@@ -2627,6 +2682,10 @@ fn main() -> wry::Result<()> {
                 UserEvent::BodyInstalled(res) => {
                     app.on_body_installed(res);
                 }
+
+                UserEvent::Progress(percent, label) => {
+                    app.on_progress(percent, label);
+                }
             },
 
             _ => {}
@@ -2676,5 +2735,14 @@ mod zoom_tests {
         assert!(SHELL_JS.contains("mkBtn('移除', 'svc:forget:' + it.key, 'danger')"));
         assert!(!SHELL_JS.contains("'svc:stop:' + it.key, 'stop'"));
         assert!(!HOME_HTML.contains(".inst-actions button.stop:hover"));
+    }
+
+    #[test]
+    fn update_modal_has_progress_bar() {
+        assert!(SETTINGS_HTML.contains("id=\"upd-modal-prog\""));
+        assert!(SETTINGS_HTML.contains("id=\"upd-modal-prog-bar\""));
+        assert!(SHELL_JS.contains("m.progress"));
+        assert!(SHELL_JS.contains("pr.indeterminate"));
+        assert!(SHELL_JS.contains("upd-modal-prog-bar"));
     }
 }

@@ -132,6 +132,15 @@ h2:first-child{margin-top:4px}
   background:var(--bg);font-size:12px;line-height:1.55;color:var(--text);white-space:pre-wrap;
   word-break:break-word;max-height:230px;overflow-y:auto}
 .modal-notes:empty{display:none}
+.modal-prog{display:none;margin-top:10px}
+.modal-prog.show{display:block}
+.modal-prog-label{font-size:12px;line-height:1.4;color:var(--muted);margin-bottom:6px;
+  font-variant-numeric:tabular-nums}
+.modal-prog-track{height:6px;border-radius:999px;background:var(--border);overflow:hidden}
+.modal-prog-bar{height:100%;width:0%;border-radius:999px;background:var(--accent);
+  transition:width .15s linear}
+.modal-prog-bar.indet{width:35%;animation:pvpIndet 1.1s ease-in-out infinite}
+@keyframes pvpIndet{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;padding:11px 14px;
   border-top:1px solid var(--border);flex:none}
 .modal-actions .btn{min-width:86px;text-align:center}
@@ -282,6 +291,10 @@ h2:first-child{margin-top:4px}
       <div class="modal-status loading" id="upd-modal-status">正在检查更新…</div>
       <div class="modal-ver" id="upd-modal-ver"></div>
       <div class="modal-detail" id="upd-modal-detail"></div>
+      <div class="modal-prog" id="upd-modal-prog">
+        <div class="modal-prog-label" id="upd-modal-prog-label"></div>
+        <div class="modal-prog-track"><div class="modal-prog-bar" id="upd-modal-prog-bar"></div></div>
+      </div>
       <div class="modal-notes" id="upd-modal-notes"></div>
     </div>
     <div class="modal-actions">
