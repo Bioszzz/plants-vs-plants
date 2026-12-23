@@ -25,7 +25,7 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tao::{
     event::{Event, StartCause, WindowEvent},
@@ -1010,7 +1010,11 @@ impl App {
                         status = "桌面壳已更新成功";
                         kind = "ok";
                         if let Some((from, to)) = self.shell_success.as_ref() {
-                            version_text = format!("桌面壳 {} → {}", from, to);
+                            if from.is_empty() {
+                                version_text = format!("桌面壳 {}", to);
+                            } else {
+                                version_text = format!("桌面壳 {} → {}", from, to);
+                            }
                         }
                         primary = Some(("close", "知道了"));
                     }
@@ -2164,17 +2168,31 @@ impl App {
 // ------------------------------------------------------------------ main
 
 fn take_shell_success_marker(root: &Path) -> Option<(String, String)> {
-    let path = root.join(".cache").join("desktop-update-pending.txt");
-    let s = std::fs::read_to_string(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    let mut lines = s.lines().map(str::trim);
-    let from = lines.next()?.to_string();
-    let to = lines.next()?.to_string();
-    if !from.is_empty() && to == SHELL_VERSION {
-        Some((from, to))
-    } else {
-        None
+    let cache = root.join(".cache");
+    let pending = cache.join("desktop-update-pending.txt");
+    if let Ok(s) = std::fs::read_to_string(&pending) {
+        let _ = std::fs::remove_file(&pending);
+        let mut lines = s.lines().map(str::trim);
+        let from = lines.next().unwrap_or("").to_string();
+        let to = lines.next().unwrap_or("").to_string();
+        if !from.is_empty() && to == SHELL_VERSION {
+            return Some((from, to));
+        }
     }
+    // 兼容从旧版壳（0.1.5-test.1）升上来：旧版替换脚本只写 desktop-update.log，不写 pending 标记。
+    let log = cache.join("desktop-update.log");
+    let mtime = std::fs::metadata(&log).and_then(|m| m.modified()).ok()?;
+    let elapsed = SystemTime::now().duration_since(mtime).ok()?;
+    if elapsed <= Duration::from_secs(300) {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(em) = std::fs::metadata(exe).and_then(|m| m.modified()) {
+                if mtime >= em {
+                    return Some((String::new(), SHELL_VERSION.to_string()));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn main() -> wry::Result<()> {
