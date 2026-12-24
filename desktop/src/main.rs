@@ -54,6 +54,7 @@ const TABS_HTML: &str = include_str!("tabs.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
 const SHELL_JS: &str = include_str!("shell.js");
 const THEME_CSS: &str = include_str!("../../shell-ui/theme.css");
+const GUIDE_URL: &str = "https://gitee.com/Bioszzz/plants-vs-plants/blob/master/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md";
 
 const BG_COLOR: (u8, u8, u8, u8) = (18, 24, 21, 255);
 const TABBAR_H: f64 = 38.0;
@@ -506,6 +507,11 @@ fn find_python() -> String {
 ///   `paths.write_port` 看到环境变量 PVP_PORT_TAG 就把端口写到 `.cache/port-<tag>.txt`。
 fn port_tag(entry: Entry, seq: u32) -> String {
     format!("{}-{}", entry.port_key(), seq)
+}
+
+/// 单实例入口：同一时间只保留一个后台（植物图鉴只有一份数据、一个端口）。
+fn is_single_instance(entry: Entry) -> bool {
+    matches!(entry, Entry::Codex)
 }
 
 fn port_file_of(root: &Path, entry: Entry, seq: u32) -> PathBuf {
@@ -1953,9 +1959,47 @@ impl App {
         })
     }
 
-    /// 点首页「新开」：每次新开一个独立实例，序号取最小空闲（被已停但没移除的实例占着也不复用，
-    /// 等用户点「移除」才释放序号，和安卓 POC 的实例列表一致）。
+    /// 业务页里的「使用说明」：交给系统默认浏览器打开。
+    fn open_guide(&self) {
+        #[cfg(windows)]
+        {
+            // rundll32 直接走宽字符参数，避免 cmd start 把 URL 里的 %XX 当环境变量展开
+            let _ = Command::new("rundll32.exe")
+                .args(["url.dll,FileProtocolHandler", GUIDE_URL])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+    }
+
+    /// 点首页入口：客户端 / 控制台 / 试玩台每次新开独立实例；植物图鉴是单实例入口。
     fn open_entry(&mut self, e: Entry) {
+        if is_single_instance(e) {
+            if let Some(idx) = self.instances.iter().position(|i| i.entry == Entry::Codex) {
+                let state = self.instances[idx].state;
+                let key = self.instances[idx].key.clone();
+                match state {
+                    InstState::Running => {
+                        self.open_instance_tab(&key);
+                        return;
+                    }
+                    InstState::Starting => {
+                        if let Some(t) = self
+                            .tabs
+                            .iter()
+                            .find(|t| t.owner_key == key && t.kind == TabKind::Entry(Entry::Codex))
+                        {
+                            let id = t.id;
+                            self.activate(id);
+                        }
+                        return;
+                    }
+                    InstState::Stopped | InstState::Error => {
+                        self.restart_instance(&key);
+                        return;
+                    }
+                }
+            }
+        }
         let mut seq = 1u32;
         while self.instances.iter().any(|i| i.entry == e && i.seq == seq) && seq < 99 {
             seq += 1;
@@ -2561,6 +2605,8 @@ fn main() -> wry::Result<()> {
                             {
                                 let _ = Command::new("explorer").arg(&app.root).spawn();
                             }
+                        } else if msg == "settings:opendoc" {
+                            app.open_guide();
                         } else if let Some(t) = msg.strip_prefix("settings:channel:") {
                             app.set_update_channel(t);
                         } else if let Some(t) = msg.strip_prefix("settings:source:") {
@@ -2600,6 +2646,9 @@ fn main() -> wry::Result<()> {
                                     }
                                 }
                             }
+                        } else if msg == "doc:guide" {
+                            // 业务页顶栏的「使用说明」
+                            app.open_guide();
                         } else if msg == "seats:reopen" {
                             // 试玩台页面的「重新打开座位页」
                             let key = app
@@ -2744,5 +2793,16 @@ mod zoom_tests {
         assert!(SHELL_JS.contains("m.progress"));
         assert!(SHELL_JS.contains("pr.indeterminate"));
         assert!(SHELL_JS.contains("upd-modal-prog-bar"));
+    }
+
+    #[test]
+    fn guide_entry_and_single_codex_instance() {
+        assert!(SETTINGS_HTML.contains("data-action=\"opendoc\""));
+        assert!(SHELL_JS.contains("ipc('doc:guide')"));
+        assert!(HOME_HTML.contains("data-cmd=\"entry:codex\">打开</button>"));
+        assert!(is_single_instance(Entry::Codex));
+        assert!(!is_single_instance(Entry::Webui));
+        assert!(!is_single_instance(Entry::Host));
+        assert!(!is_single_instance(Entry::Lab));
     }
 }

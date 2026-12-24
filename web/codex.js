@@ -268,7 +268,7 @@
     }
 
     if (EDITABLE) {
-      var tag = CHANGED[p.name] ? ' <span class="cx-dot" title="改过"></span>' : '';
+      var tag = CHANGED[p.name] ? ' <span class="cx-changed-dot" title="改过"></span>' : '';
       h += '<div class="cx-edit-bar">' +
              '<button class="btn" id="cx-edit-on">✎ 改这两段</button>' + tag +
            '</div>';

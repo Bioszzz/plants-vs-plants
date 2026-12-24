@@ -111,6 +111,7 @@ class RemoteController(Controller):
         self._inbox = queue.Queue()
         self._q = None       # 当前待答的问题
         self._dead = False
+        self._lost = threading.Event()   # 读线程已见 EOF / 发送失败：连接确实断了
         self._err = None
         # 【v0.83.5】同一 socket 上的并发写串行化（见 _send 的注释）
         self._send_lock = threading.Lock()
@@ -135,6 +136,7 @@ class RemoteController(Controller):
             except (OSError, ValueError):
                 m = None
             if m is None:  # 连接关闭 / 收到非法 JSON → 标记为掉线
+                self._lost.set()
                 self._inbox.put({"type": "conn_lost"})
                 return
             # 【v0.35】"起名"是【报到消息】，不是一次决策 —— 就地收下，
@@ -202,8 +204,13 @@ class RemoteController(Controller):
         return self.friendly or self.want_rows
 
     # ---------- 发送 ----------
+    def is_lost(self):
+        """连接是否已经断开（读线程看到 EOF，或发送时发现掉线）。"""
+        return self._lost.is_set() or self._dead
+
     def _mark_dead(self, reason):
         self._dead = True
+        self._lost.set()
         if self._err is None:
             self._err = reason
 
@@ -743,7 +750,7 @@ class Room:
             #   收的是谁、从哪台机器连的（连错端口/连错机器的情形一眼就露馅）。
             joined_names = []
             for c in self._controllers:
-                if isinstance(c, RemoteController):
+                if isinstance(c, RemoteController) and not c.is_lost():
                     joined_names.append({
                         "idx": c.idx,
                         "name": getattr(c, "custom", None) or ("player%d" % c.idx),
@@ -753,7 +760,7 @@ class Room:
                     "bot_level": self.bot_level,
                     "bot_levels": bot_levels(),
                     "humans": max(0, self.total - self.bots),
-                    "joined": self.joined,
+                    "joined": len(joined_names),
                     "joined_names": joined_names,
                     "start_seeds": self.start_seeds,
                     "rules": dict(self.rules),   # 【v0.25】房间规则（控制台回显用）
@@ -945,15 +952,24 @@ class Room:
             t.join()
 
     # ---------- 游戏线程 ----------
-    def _accept(self, srv):
+    def _accept(self, srv, timeout=None):
         """等一个客户端。被 stop() 打断 / 监听口被关 → 返回 (None, None)。
 
         【v0.43】连 addr 一起返回 —— 控制台要把"谁从哪台机器连过来的"显示出来，
-        帮房主判断是不是客户端连错了机器 / 连错了端口。"""
+        帮房主判断是不是客户端连错了机器 / 连错了端口。
+        timeout 不为 None 时，等不到就在本轮返回 (None, None)，让调用方先回收
+        等待阶段已经断掉的旧连接（否则僵尸座位会一直占着 1/2）。"""
+        if timeout is not None:
+            try:
+                srv.settimeout(timeout)
+            except OSError:
+                return None, None
         while not self._stop:
             try:
                 conn, addr = srv.accept()
             except socket.timeout:
+                if timeout is not None:
+                    return None, None
                 continue
             except OSError:
                 return None, None
@@ -1031,16 +1047,57 @@ class Room:
         #   · 没 token / 对不上 → 当新玩家坐空位，名字只用他自己报的（没有就默认名），
         #     绝不继承旧座位名，同名也不能抢旧座位。
         #   ★ 每位连上就发 hello（带 token），不再等所有人连齐才通知。
+        def _player_label(ctrl):
+            """控制台播报用的名字：有自定义名用名字（补座位号），没有才退回 playerN。"""
+            if ctrl.custom:
+                return "%s(%d号)" % (ctrl.custom, ctrl.idx)
+            return "player%d" % ctrl.idx
+
+        def drop_waiting(ctrl):
+            """等待阶段断开的客户端：立刻释放座位、更新人数，别留僵尸占位。"""
+            try:
+                ctrl.sock.close()
+            except OSError:
+                pass
+            if ctrl in controllers:
+                controllers.remove(ctrl)
+            taken.discard(ctrl.idx)
+            if new_tokens.get(ctrl.idx) == ctrl.token:
+                new_tokens.pop(ctrl.idx, None)
+            with self._lock:
+                self._controllers = list(controllers)
+                self.joined = len(controllers)
+            self.bus.emit("%s 已断开（%d/%d）" % (
+                _player_label(ctrl), len(controllers), humans))
+            self._emit()
+
         try:
-            for i in range(humans):
-                conn, addr = self._accept(srv)
+            while True:
+                # 先回收等待阶段已经断掉的旧连接：不回收的话它们会一直占着
+                # 「已连接 1/2」，新客户端还可能被塞进已满的座位、开局即中止。
+                for c in list(controllers):
+                    if c.is_lost():
+                        drop_waiting(c)
+                if len(controllers) >= humans:
+                    break
+                conn, addr = self._accept(srv, timeout=0.25)
                 if conn is None:
-                    return self._finish(error="房主停掉了对局")
-                ctrl = RemoteController(conn, i + 1)
+                    if self._stop:
+                        return self._finish(error="房主停掉了对局")
+                    continue
+                free_idx = next((n for n in range(1, humans + 1)
+                                 if n not in taken), 1)
+                ctrl = RemoteController(conn, free_idx)
                 # 【v0.83.4】挂"中途开启友好→补发 head"回调（见 apply_prefs）。
                 ctrl.on_need_head = lambda c=ctrl: self._send_head_to(c)
                 ctrl.addr = ("%s:%d" % (addr[0], addr[1])) if addr else None
                 ctrl.wait_join(1.0)
+                if ctrl.is_lost():
+                    try:
+                        ctrl.sock.close()
+                    except OSError:
+                        pass
+                    continue
 
                 tok = ctrl.join_token
                 claimed = False
@@ -1082,14 +1139,14 @@ class Room:
                     netproto.send_msg(ctrl.sock, {"type": "hello", "idx": ctrl.idx,
                                                   "total": total, "token": ctrl.token})
                 except OSError:
-                    pass
+                    ctrl._mark_dead("player%d 掉线" % ctrl.idx)
                 with self._lock:
                     self._controllers = list(controllers)
                     self.joined = len(controllers)
                 # 【v0.43】把来源也播出来：房主"连了人却没见能开局"时，
                 #   这行能直接看出收没收到、收到的是哪台机器。
-                self.bus.emit("player%d 已连接（%d/%d）%s" % (
-                    ctrl.idx, len(controllers), humans,
+                self.bus.emit("%s 已连接（%d/%d）%s" % (
+                    _player_label(ctrl), len(controllers), humans,
                     ("· 来自 " + ctrl.addr) if ctrl.addr else ""))
                 self._emit()
         except OSError:

@@ -261,8 +261,8 @@
   gap: 8px;
 }
 
-/* "改过"的小点 —— 一眼看出哪几株被自己动过 */
-.cx-dot {
+/* "改过"的小点 —— 一眼看出哪几株被自己动过（独立类名，别和列表颜色块 .cx-dot 撞） */
+.cx-changed-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;

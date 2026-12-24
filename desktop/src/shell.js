@@ -34,6 +34,19 @@
           document.documentElement.setAttribute('data-theme', window.__PVP_SKIN__);
         }
       } catch (e) {}
+      // 业务页里的「使用说明」外链统一交给壳在系统浏览器打开；
+      // 普通浏览器打开时会直接跳转，不受这段影响。
+      document.addEventListener('click', function (e) {
+        var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!a) return;
+        var raw = a.getAttribute('href') || '';
+        var dec = raw;
+        try { dec = decodeURIComponent(raw); } catch (err) {}
+        if (dec.indexOf('使用说明') >= 0) {
+          e.preventDefault();
+          ipc('doc:guide');
+        }
+      }, true);
     });
     return;
   }
