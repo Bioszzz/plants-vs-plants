@@ -1,4 +1,4 @@
-/* 植物斗争 —— 本地试玩台前端（playtest.py 的配置页）
+/* 植物斗争 —— 多开试玩台前端（playtest.py 的配置页）
  *
  * 这里【只有配置与观战】，一行规则都不实现：
  *   开局 → POST /api/lab/start  → 后台起 netserver.Room + N 个座位页

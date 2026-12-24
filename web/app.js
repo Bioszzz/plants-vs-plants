@@ -89,57 +89,196 @@ function teamBadge(idx, st) {
     '" style="--tc:' + teamColor(no) + '">' + (same ? '同队' : '队' + no) + '</span>';
 }
 
-/* ---------- 界面显示参数（1.0 冻结前加入） ----------
+/* ---------- 界面显示参数（1.0.x 起遵循参数规范） ----------
    · 只改本机界面的 CSS 变量/body class，不影响规则与结算；
-   · 存在 .cache/options.json 的 ui 段：pickArt（植物卡片旁的图片开关，默认关，
-     和手机端的紧凑卡片一致）、pickScale / playerScale / ringScale（75%~150%，默认 1）。
-   · 存活环的节点坐标是 JS 按半径算的，所以改 ringScale 后要重画一次环。 */
-const UI_DEFAULTS = { pickArt: false, pickScale: 1, playerScale: 1, ringScale: 1 };
+   · 用户可见参数一律是最终单位 px，不用百分比：
+       pickW   = 植物卡片宽度（默认桌面 100px / 手机 92px）
+       playerW = 玩家卡片宽度（默认 168px；手机两列时主要缩放卡内字号与间距）
+       ringD   = 存活环直径（默认桌面 340px / 手机 252px）
+     CSS 内部仍用 --pick-scale / --pcard-scale 承接旧样式，但它们由 px 除以本机基准推导，
+     不暴露给用户、不落盘。
+   · 量程可调：默认量程存 options.json 的 ui 段（pickRange / playerRange / ringRange），
+     滑块、数字输入、实时预览与主设置入口行同屏二级页；保存时才落盘参数，取消恢复原值。
+   · 存活环节点坐标是 JS 按 --ring-size 算的，改 ringD 后要重画一次环。 */
+const UI_FIELDS = {
+  pickW:   { rangeKey: 'pickRange',   defRange: [60, 180],  abs: [40, 320] },
+  playerW: { rangeKey: 'playerRange', defRange: [120, 260], abs: [80, 420] },
+  ringD:   { rangeKey: 'ringRange',   defRange: [180, 440], abs: [140, 600] }
+};
+const UI_DEFAULTS = { pickArt: false };
 let UI_RING_APPLIED = null;
+let UI_DRAFT = null;
+let UI_DRAFT_RANGES = null;
 
-function uiClampScale(v, dflt) {
-  var n = Number(v);
-  if (!isFinite(n)) return dflt;
-  return Math.max(0.75, Math.min(1.5, Math.round(n * 100) / 100));
+function uiCssPx(name, dflt) {
+  const cs = getComputedStyle(document.documentElement);
+  const n = parseFloat(cs.getPropertyValue(name));
+  return isFinite(n) ? n : dflt;
+}
+/* 基准尺寸在第一次 apply 之前从 CSS 读（手机断点会给 --pick-w / --ring-size 不同默认值） */
+const UI_BASE = {
+  pickW: Math.round(uiCssPx('--pick-w', 100)),
+  playerW: Math.round(uiCssPx('--pcard-w', 168)),
+  ringD: Math.round(uiCssPx('--ring-size', 340))
+};
+
+function uiClamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function uiInt(v) { const n = Math.round(Number(v)); return isFinite(n) ? n : null; }
+
+function uiValueDefaults() {
+  return { pickW: UI_BASE.pickW, playerW: UI_BASE.playerW, ringD: UI_BASE.ringD };
+}
+
+function uiLoadRange(key) {
+  const f = UI_FIELDS[key], raw = optGet(UI_NS), r = raw[f.rangeKey];
+  if (Array.isArray(r) && r.length === 2) {
+    let lo = uiInt(r[0]), hi = uiInt(r[1]);
+    if (lo !== null && hi !== null && hi > lo) {
+      lo = uiClamp(lo, f.abs[0], f.abs[1]);
+      hi = uiClamp(hi, f.abs[0], f.abs[1]);
+      if (hi > lo) return [lo, hi];
+    }
+  }
+  return f.defRange.slice();
 }
 
 function loadUiPrefs() {
-  var raw = optGet(UI_NS);
-  return {
-    pickArt: (typeof raw.pickArt === 'boolean') ? raw.pickArt : UI_DEFAULTS.pickArt,
-    pickScale: uiClampScale(raw.pickScale, UI_DEFAULTS.pickScale),
-    playerScale: uiClampScale(raw.playerScale, UI_DEFAULTS.playerScale),
-    ringScale: uiClampScale(raw.ringScale, UI_DEFAULTS.ringScale)
-  };
+  const raw = optGet(UI_NS), base = uiValueDefaults();
+  const out = { pickArt: (typeof raw.pickArt === 'boolean') ? raw.pickArt : UI_DEFAULTS.pickArt };
+  const legacy = { pickW: 'pickScale', playerW: 'playerScale', ringD: 'ringScale' };
+  Object.keys(UI_FIELDS).forEach(function (k) {
+    const abs = UI_FIELDS[k].abs;
+    let v = uiInt(raw[k]);
+    if (v === null) {
+      const old = Number(raw[legacy[k]]);
+      if (isFinite(old) && old > 0) v = Math.round(base[k] * old);
+    }
+    if (v === null) v = base[k];
+    out[k] = uiClamp(v, abs[0], abs[1]);
+  });
+  return out;
 }
 
 function applyUiPrefs(pref) {
-  var p = pref || loadUiPrefs();
-  var root = document.documentElement;
-  root.style.setProperty('--pick-scale', String(p.pickScale));
-  root.style.setProperty('--pcard-scale', String(p.playerScale));
-  root.style.setProperty('--ring-scale', String(p.ringScale));
+  const p = pref || loadUiPrefs();
+  const root = document.documentElement;
+  root.style.setProperty('--pick-w', p.pickW + 'px');
+  root.style.setProperty('--pick-scale', String(p.pickW / UI_BASE.pickW));
+  root.style.setProperty('--pcard-w', p.playerW + 'px');
+  root.style.setProperty('--pcard-scale', String(p.playerW / UI_BASE.playerW));
+  root.style.setProperty('--ring-size', p.ringD + 'px');
   if (document.body) document.body.classList.toggle('pick-art-off', !p.pickArt);
-  if (lastState && UI_RING_APPLIED !== null && UI_RING_APPLIED !== p.ringScale) {
+  if (lastState && UI_RING_APPLIED !== null && UI_RING_APPLIED !== p.ringD) {
     renderRing(lastState);
   }
-  UI_RING_APPLIED = p.ringScale;
+  UI_RING_APPLIED = p.ringD;
   return p;
 }
 
-function saveUiPrefs(patch) {
-  optSet(UI_NS, patch);
-  return applyUiPrefs(loadUiPrefs());
+function uiSummary(p) {
+  return '植物卡片 ' + p.pickW + 'px · 玩家卡片 ' + p.playerW + 'px · 存活环 ' +
+    p.ringD + 'px · 图片' + (p.pickArt ? '开' : '关');
 }
 
-function uiSyncSliders(p) {
-  [['set-pick-scale', 'pickScale'], ['set-player-scale', 'playerScale'],
-   ['set-ring-scale', 'ringScale']].forEach(function (pair) {
-    var el = $(pair[0]), out = $(pair[0] + '-val');
-    var pct = Math.round(p[pair[1]] * 100);
-    if (el) el.value = String(pct);
-    if (out) out.textContent = pct + '%';
+function uiParamEl(key) {
+  return document.querySelector('.ui-param[data-ui-key="' + key + '"]');
+}
+function uiParamCtrl(key, role) {
+  const el = uiParamEl(key);
+  return el ? el.querySelector('[data-role="' + role + '"]') : null;
+}
+
+function uiUpdateSummary() {
+  const el = $('set-ui-summary');
+  if (el) el.textContent = uiSummary(loadUiPrefs());
+}
+
+function uiSyncEditor() {
+  if (!UI_DRAFT) return;
+  Object.keys(UI_FIELDS).forEach(function (k) {
+    const r = UI_DRAFT_RANGES[k], v = UI_DRAFT[k];
+    const rg = uiParamCtrl(k, 'range'), num = uiParamCtrl(k, 'num');
+    const rng = uiParamCtrl(k, 'rng'), ed = uiParamCtrl(k, 'rng-ed');
+    const rmin = uiParamCtrl(k, 'min'), rmax = uiParamCtrl(k, 'max'), err = uiParamCtrl(k, 'err');
+    if (rg) { rg.min = String(r[0]); rg.max = String(r[1]); rg.value = String(v); }
+    if (num) { num.min = String(r[0]); num.max = String(r[1]); num.value = String(v); }
+    if (rng) rng.textContent = '量程 ' + r[0] + '~' + r[1] + 'px';
+    if (rmin) rmin.value = String(r[0]);
+    if (rmax) rmax.value = String(r[1]);
+    if (ed) ed.classList.add('hidden');
+    if (err) err.textContent = '';
   });
+  const pa = $('set-pick-art');
+  if (pa) pa.checked = !!UI_DRAFT.pickArt;
+}
+
+function uiSetValue(key, val) {
+  if (!UI_DRAFT) return;
+  let v = uiInt(val);
+  if (v === null) return;
+  const r = UI_DRAFT_RANGES[key];
+  v = uiClamp(v, r[0], r[1]);
+  UI_DRAFT[key] = v;
+  applyUiPrefs(UI_DRAFT);
+  const rg = uiParamCtrl(key, 'range'), num = uiParamCtrl(key, 'num');
+  if (rg) rg.value = String(v);
+  if (num) num.value = String(v);
+  uiSyncSummaryDraft();
+}
+function uiSyncSummaryDraft() {
+  const el = $('set-ui-summary');
+  if (el && UI_DRAFT) el.textContent = uiSummary(UI_DRAFT);
+}
+
+function uiOpenEditor() {
+  UI_DRAFT = loadUiPrefs();
+  UI_DRAFT_RANGES = {};
+  Object.keys(UI_FIELDS).forEach(function (k) { UI_DRAFT_RANGES[k] = uiLoadRange(k); });
+  $('set-main-view').classList.add('hidden');
+  $('set-ui-view').classList.remove('hidden');
+  uiSyncEditor();
+  applyUiPrefs(UI_DRAFT);
+}
+function uiShowMainView() {
+  UI_DRAFT = null;
+  UI_DRAFT_RANGES = null;
+  const main = $('set-main-view'), view = $('set-ui-view');
+  if (main) main.classList.remove('hidden');
+  if (view) view.classList.add('hidden');
+  uiUpdateSummary();
+}
+function uiCancelEditor() {
+  applyUiPrefs(loadUiPrefs());
+  uiShowMainView();
+}
+function uiSaveEditor() {
+  if (!UI_DRAFT) return;
+  const patch = {
+    pickArt: !!UI_DRAFT.pickArt,
+    pickW: UI_DRAFT.pickW,
+    playerW: UI_DRAFT.playerW,
+    ringD: UI_DRAFT.ringD
+  };
+  Object.keys(UI_FIELDS).forEach(function (k) {
+    patch[UI_FIELDS[k].rangeKey] = UI_DRAFT_RANGES[k].slice();
+  });
+  optSet(UI_NS, patch);
+  applyUiPrefs(loadUiPrefs());
+  uiShowMainView();
+}
+function uiResetDefaults() {
+  if (!UI_DRAFT) return;
+  const d = uiValueDefaults();
+  Object.keys(UI_FIELDS).forEach(function (k) {
+    UI_DRAFT[k] = d[k];
+    const dr = UI_FIELDS[k].defRange.slice();
+    UI_DRAFT_RANGES[k] = dr;
+    optSet(UI_NS, { [UI_FIELDS[k].rangeKey]: dr });
+  });
+  UI_DRAFT.pickArt = UI_DEFAULTS.pickArt;
+  applyUiPrefs(UI_DRAFT);
+  uiSyncEditor();
+  uiSyncSummaryDraft();
 }
 
 applyUiPrefs(loadUiPrefs());
@@ -727,12 +866,10 @@ function renderBoard(st) {
      窄屏覆盖就在那个 @media 里，前端不用再判断窗口宽度。 */
 function ringRadius() {
   const cs = getComputedStyle(document.documentElement);
-  // ★ --ring-size 现在是 calc(基础尺寸 × --ring-scale)，parseFloat 读不出数；
-  //   改为直接读基础尺寸 --ring-base 与缩放 --ring-scale（与 style.css 同一套）。
-  const base = parseFloat(cs.getPropertyValue('--ring-base')) || 340;
-  const scale = parseFloat(cs.getPropertyValue('--ring-scale')) || 1;
+  /* 【1.0.x】环直径就是设置里的 px 最终值（--ring-size）；节点宽仍是 CSS 变量。 */
+  const size = parseFloat(cs.getPropertyValue('--ring-size')) || 340;
   const node = parseFloat(cs.getPropertyValue('--ring-node')) || 96;
-  return Math.max(40, (base * scale) / 2 - (node / 2 + 10));
+  return Math.max(40, size / 2 - (node / 2 + 10));
 }
 
 function renderRing(st) {
@@ -1234,15 +1371,14 @@ function renderSettings() {
   const o = loadPicker();
   $('set-deck-on').checked = o.deckOn;
   $('set-sort').value = o.sort;
-  const ui = loadUiPrefs();
-  $('set-pick-art').checked = ui.pickArt;
-  uiSyncSliders(ui);
+  uiUpdateSummary();
   renderDeckEditor();
 }
 
 function openSettings(focusDeck) {
   hidePlantTip();
   PICKER_DIRTY = false;
+  uiShowMainView();
   renderSettings();
   $('settings').classList.remove('hidden');
   if (focusDeck) {
@@ -1251,10 +1387,51 @@ function openSettings(focusDeck) {
 }
 
 function closeSettings() {
+  if (UI_DRAFT) uiCancelEditor();
   $('settings').classList.add('hidden');
   hidePlantTip();
   if (PICKER_DIRTY && CUR_ASK && CUR_ASK.kind === 'plant' && !busy) redrawAsk();
   PICKER_DIRTY = false;
+}
+
+function uiApplyRange(key) {
+  if (!UI_DRAFT) return;
+  const f = UI_FIELDS[key], rmin = uiParamCtrl(key, 'min'), rmax = uiParamCtrl(key, 'max');
+  const err = uiParamCtrl(key, 'err');
+  const lo = uiInt(rmin ? rmin.value : ''), hi = uiInt(rmax ? rmax.value : '');
+  let msg = '';
+  if (lo === null || hi === null) msg = '请输入整数';
+  else if (lo >= hi) msg = '最小值必须小于最大值';
+  else if (lo < f.abs[0] || hi > f.abs[1]) msg = '允许 ' + f.abs[0] + '~' + f.abs[1] + 'px';
+  if (msg) {
+    if (err) err.textContent = msg;
+    return;
+  }
+  if (err) err.textContent = '';
+  UI_DRAFT_RANGES[key] = [lo, hi];
+  optSet(UI_NS, { [f.rangeKey]: [lo, hi] });
+  UI_DRAFT[key] = uiClamp(UI_DRAFT[key], lo, hi);
+  applyUiPrefs(UI_DRAFT);
+  /* 只刷新本行控件，不收起量程编辑区 */
+  const rg = uiParamCtrl(key, 'range'), num = uiParamCtrl(key, 'num');
+  const rng = uiParamCtrl(key, 'rng');
+  if (rg) { rg.min = String(lo); rg.max = String(hi); rg.value = String(UI_DRAFT[key]); }
+  if (num) { num.min = String(lo); num.max = String(hi); num.value = String(UI_DRAFT[key]); }
+  if (rng) rng.textContent = '量程 ' + lo + '~' + hi + 'px';
+  uiSyncSummaryDraft();
+}
+
+function uiResetRange(key) {
+  if (!UI_DRAFT) return;
+  const f = UI_FIELDS[key], dr = f.defRange.slice();
+  UI_DRAFT_RANGES[key] = dr;
+  optSet(UI_NS, { [f.rangeKey]: dr });
+  UI_DRAFT[key] = uiClamp(UI_DRAFT[key], dr[0], dr[1]);
+  applyUiPrefs(UI_DRAFT);
+  uiSyncEditor();
+  const ed = uiParamCtrl(key, 'rng-ed');
+  if (ed) ed.classList.remove('hidden');
+  uiSyncSummaryDraft();
 }
 
 (function initPickerSettings() {
@@ -1270,25 +1447,40 @@ function closeSettings() {
   $('set-sort').onchange = (e) => {
     savePicker({ sort: e.target.value === 'default' ? 'default' : 'freq' });
   };
+
+  /* ---- 界面显示：主设置入口 → 二级页 ---- */
+  $('set-open-ui').onclick = uiOpenEditor;
+  $('set-ui-back').onclick = uiCancelEditor;
+  $('set-ui-cancel').onclick = uiCancelEditor;
+  $('set-ui-save').onclick = uiSaveEditor;
+  $('set-ui-reset').onclick = uiResetDefaults;
   $('set-pick-art').onchange = (e) => {
-    saveUiPrefs({ pickArt: !!e.target.checked });
+    if (!UI_DRAFT) return;
+    UI_DRAFT.pickArt = !!e.target.checked;
+    applyUiPrefs(UI_DRAFT);
+    uiSyncSummaryDraft();
   };
-  [['set-pick-scale', 'pickScale'], ['set-player-scale', 'playerScale'],
-   ['set-ring-scale', 'ringScale']].forEach(([id, key]) => {
-    const el = $(id), out = $(id + '-val');
-    if (!el) return;
-    el.oninput = () => {
-      const pct = parseInt(el.value, 10) || 100;
-      if (out) out.textContent = pct + '%';
-      const p = loadUiPrefs();
-      p[key] = pct / 100;
-      applyUiPrefs(p);
-    };
-    el.onchange = () => {
-      const pct = parseInt(el.value, 10) || 100;
-      if (out) out.textContent = pct + '%';
-      saveUiPrefs({ [key]: pct / 100 });
-    };
+  Object.keys(UI_FIELDS).forEach(function (key) {
+    const rg = uiParamCtrl(key, 'range'), num = uiParamCtrl(key, 'num');
+    const rng = uiParamCtrl(key, 'rng'), ed = uiParamCtrl(key, 'rng-ed');
+    const apply = uiParamCtrl(key, 'rng-apply'), reset = uiParamCtrl(key, 'rng-reset');
+    if (rg) rg.oninput = () => uiSetValue(key, rg.value);
+    if (num) {
+      num.oninput = () => {
+        if (!UI_DRAFT) return;
+        const v = uiInt(num.value);
+        if (v === null) return;
+        const r = UI_DRAFT_RANGES[key];
+        UI_DRAFT[key] = uiClamp(v, r[0], r[1]);
+        applyUiPrefs(UI_DRAFT);
+        if (rg) rg.value = String(UI_DRAFT[key]);
+        uiSyncSummaryDraft();
+      };
+      num.onchange = () => uiSetValue(key, num.value);
+    }
+    if (rng && ed) rng.onclick = () => ed.classList.toggle('hidden');
+    if (apply) apply.onclick = () => uiApplyRange(key);
+    if (reset) reset.onclick = () => uiResetRange(key);
   });
   $('deck-q').oninput = renderDeckEditor;
   $('deck-list').onclick = (e) => {

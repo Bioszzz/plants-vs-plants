@@ -27,21 +27,17 @@
   --radius: 12px;
   --shadow: 0 4px 14px rgba(0, 0, 0, .35);
   /* 【v0.74】存活环的尺寸改成变量 —— 窄屏（手机）在文件末尾的 @media 里覆盖。
-     ★ 以前 340/96 是写死在 .ring-circle / .ring-node 里的，app.js 又硬编码
-       半径 R=112 去算节点坐标，三处对不上就没法缩小。现在 JS 只读这两个变量
-       算半径（见 app.js 的 ringMetrics），所以「缩环」只改 CSS 一处。 */
-  --ring-base: 340px;
+     【1.0.x】--ring-size 就是设置里的最终直径 px；JS 直接读它算节点半径。
+     --ring-node 仍是节点宽（桌面 96 / 手机 76），跟着同一个断点走。 */
   --ring-node: 96px;
-  /* 【1.0】--ring-scale 由设置里的「存活环大小」经 JS 写在内联样式上（默认 1）；
-     --ring-size 只是给 CSS 用的推导值，JS 算半径直接读 --ring-base 与 --ring-scale。 */
-  --ring-scale: 1;
-  --ring-size: calc(var(--ring-base) * var(--ring-scale));
-  /* 【1.0】选牌卡片 / 玩家卡片尺寸：同样由设置经 JS 写 --*-scale（75%~150%）。
-     ※ 手机断点在文件末尾覆盖 --pick-min / --pick-gap / --pcard-min 等基础值。 */
-  --pick-min: 100px;
+  --ring-size: 340px;
+  /* 【1.0.x】选牌卡片 / 玩家卡片尺寸：用户参数是最终宽度 px（--pick-w / --pcard-w），
+     内部排版字号/间距仍用 --*-scale = 当前宽度 / 本机基准（由 app.js 推导并写内联）。
+     ※ 手机断点在文件末尾覆盖 --pick-w / --ring-size 等基础值。 */
+  --pick-w: 100px;
   --pick-gap: 6px;
   --pick-scale: 1;
-  --pcard-min: 168px;
+  --pcard-w: 168px;
   --pcard-gap: 6px;
   --pcard-px: 9px;
   --pcard-py: 7px;
@@ -147,11 +143,19 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
   font-size: 12px; color: var(--text-dim);
   letter-spacing: 1px; margin-bottom: 10px;
 }
+/* 【1.0.x】客户端场面标题行：左边「场面」，右边放原本挤在顶栏里的不可点状态 */
+.board-head {
+  display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 6px 10px; margin-bottom: 8px;
+}
+.board-head .panel-title { margin-bottom: 0; }
+.board-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.board-status .chip { font-size: 11px; padding: 2px 8px; }
 
 /* ---------- 场面：玩家卡片（0.3.1 紧凑版：存活环下面不再占大块高度） ---------- */
 #players {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(calc(var(--pcard-min) * var(--pcard-scale, 1)), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--pcard-w), 1fr));
   gap: calc(var(--pcard-gap) * var(--pcard-scale, 1));
 }
 .pcard {
@@ -268,7 +272,7 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 /* 植物选牌网格：紧凑密度，一屏尽量多看几株（手机 3 列 / 桌面 8 列） */
 .picker {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(calc(var(--pick-min) * var(--pick-scale, 1)), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--pick-w), 1fr));
   gap: calc(var(--pick-gap) * var(--pick-scale, 1));
   max-height: 320px; overflow-y: auto; padding-right: 4px;
 }
@@ -754,19 +758,73 @@ details.adv > summary:hover { color: var(--text); }
 .set-select option { background: var(--input-bg); color: var(--text); }
 .set-row .btn { padding: 7px 12px; font-size: 12px; }
 .set-hint { font-size: 11px; line-height: 1.55; color: var(--text-dim); margin: 8px 0 0; }
-/* 【1.0】界面显示：三条缩放滑杆 */
-.set-slider {
-  display: flex; align-items: center; gap: 10px;
-  margin-top: 8px; font-size: 12px; color: var(--text-dim);
+/* 【1.0.x】界面显示：主设置只放入口行；二级页里是 px 参数 + 实时预览 + 可调量程 */
+.set-entry {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; padding: 10px 12px; text-align: left;
+  background: var(--card); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; font-family: inherit; font-size: 13px; cursor: pointer;
+  transition: background .12s, border-color .12s;
 }
-.set-slider label { flex: 0 0 7.5em; color: var(--text); }
+.set-entry:hover { background: var(--card-hi); border-color: var(--line-strong); }
+.set-entry-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.set-entry b { font-weight: 500; }
+.set-entry-sub { font-size: 11px; line-height: 1.4; color: var(--text-dim); }
+.set-entry-arrow { flex: none; color: var(--text-dim); font-size: 19px; line-height: 1; }
+.set-head-pad { width: 58px; flex: none; }
+#set-ui-view .set-head { justify-content: space-between; }
+#set-ui-view .set-head h1 { flex: 1 1 auto; text-align: center; }
+
+.ui-preview {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px; padding: 10px; margin-bottom: 10px;
+  background: var(--canvas); border: 1px solid var(--line); border-radius: 10px;
+}
+.ui-pv-col { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.ui-pv-label { font-size: 11px; color: var(--text-dim); }
+.ui-pv-stage {
+  flex: 1 1 auto; width: 100%; min-height: 96px;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.ui-pv-pick { width: var(--pick-w); max-width: 100%; }
+.ui-pv-pick .pick { width: 100%; cursor: default; pointer-events: none; }
+.ui-pv-pcard { width: var(--pcard-w); max-width: 100%; }
+.ui-pv-pcard .pcard { width: 100%; }
+.ui-pv-ring { height: 226px; align-items: flex-start; }
+.ui-pv-ring-zoom { flex: none; transform: scale(.46); transform-origin: top center; }
+.ui-pv-ring .ring-node { pointer-events: none; }
+
+.ui-param { border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 8px; }
+.ui-param .set-slider { flex-wrap: wrap; margin-top: 0; }
+.ui-param .set-slider label { flex: 0 0 7.4em; color: var(--text); }
 .set-slider input[type="range"] {
-  flex: 1 1 auto; min-width: 0; accent-color: var(--green); cursor: pointer;
+  flex: 1 1 130px; min-width: 80px; accent-color: var(--green); cursor: pointer;
 }
-.set-slider .set-val {
-  flex: none; width: 3.2em; text-align: right; color: var(--gold);
+.set-num {
+  width: 4.4em; padding: 4px 6px; text-align: right;
+  background: var(--input-bg); color: var(--gold); border: 1px solid var(--line);
+  border-radius: 6px; font-family: inherit; font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.set-num:focus { outline: none; border-color: var(--green); }
+.set-unit { flex: none; color: var(--text-dim); }
+.rng-btn {
+  flex: none; padding: 4px 8px; font-size: 11px; font-family: inherit;
+  background: var(--input-bg); color: var(--text-dim); border: 1px solid var(--line);
+  border-radius: 999px; cursor: pointer;
+}
+.rng-btn:hover { color: var(--text); border-color: var(--green-dim); }
+.rng-editor {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 6px; font-size: 12px; color: var(--text-dim);
+}
+.rng-editor.hidden { display: none; }
+.rng-editor .set-num { width: 4.2em; color: var(--text); }
+.btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 7px; }
+.rng-err { color: var(--danger); font-size: 11px; }
+.ui-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ui-actions .btn { padding: 8px 14px; font-size: 12px; }
+#set-ui-view .prefs { margin-bottom: 4px; }
 
 /* 【v0.25】房间规则勾选项（房主控制台 / 多开试玩台各一处）。
    【0.2.16】改成和整页一致的选项卡：每个规则一张 card 底 + 描边圆角，
@@ -971,7 +1029,7 @@ details.adv > summary:hover { color: var(--text); }
 /* 控制台的画面更窄（一栏到底），战报给高一点 */
 #logwrap #log { max-height: 420px; }
 
-/* ---------- 【v0.59】本地试玩台（lab.html / playtest.py）
+/* ---------- 【v0.59】多开试玩台（lab.html / playtest.py）
    一个配置页 + 一张座位表。座位表要一眼看出"几号位、谁、页面在哪、连没连上"，
    所以每行平铺，不做卡片。 */
 .seat-list { display: flex; flex-direction: column; gap: 6px; }
@@ -1085,9 +1143,9 @@ details.adv > summary:hover { color: var(--text); }
    ========================================================== */
 @media (max-width: 560px) {
   :root {
-    --ring-base: 252px; --ring-node: 76px;
-    --pick-min: 92px; --pick-gap: 5px;
-    --pcard-min: 0px; --pcard-gap: 5px;
+    --ring-size: 252px; --ring-node: 76px;
+    --pick-w: 92px; --pick-gap: 5px;
+    --pcard-gap: 5px;
     --pcard-px: 7px; --pcard-py: 6px;
   }
 
@@ -1117,6 +1175,10 @@ details.adv > summary:hover { color: var(--text); }
   .pk-tools { gap: 5px 6px; }
   .tcard { min-width: 108px; padding: 10px 12px; }
   .settings-card { padding: 14px 13px; }
+  /* 手机：三栏预览太窄，改成纵向排列，卡片和环都能看清实际大小变化 */
+  .ui-preview { grid-template-columns: 1fr; }
+  .ui-pv-stage { min-height: 80px; }
+  .ui-pv-ring { height: 226px; }
   .deck-pool { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
   #players { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .deck-grip { width: 30px; }

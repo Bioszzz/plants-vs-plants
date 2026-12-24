@@ -49,9 +49,11 @@
 - 启动参数：`src/webui.py --port 8000 --no-browser`、`src/netserver.py`（无参=控制台模式）、
   `playtest.py --port 8300 --no-browser`、`codex_server.py --port 8400 --no-browser`
   （端口被占各自 script 的 pick_port 会后移，所以多开不会撞）
-- **实例级端口文件**：壳给每个子进程设环境变量 `PVP_PORT_TAG=<入口>-<序号>`（如 `webui-2`），
-  `paths.write_port` 看到它就写 `.cache/port-<tag>.txt`（`port-webui-2.txt`），壳读的也是这份。
+- **实例级端口文件**：壳给每个子进程设环境变量 `PVP_PORT_TAG=<入口>-<壳PID>-<序号>`（如 `webui-12345-2`），
+  `paths.write_port` 看到它就写 `.cache/port-<tag>.txt`（`port-webui-12345-2.txt`），壳读的也是这份。
   ★ 一个入口一份 `port-webui.txt` 会被后起的实例覆盖 → 必须先起的端口号被改掉（多开必踩）。
+  ★★ 标签里带壳进程 PID：桌面壳本身可以同时开多个实例且可能共用同一个 `.cache/`，只带 `<入口>-<序号>`
+  会让两个壳的 #1 互相覆盖 / 删除对方的端口文件（试玩台串台，座位看起来没连上）。
   不设这个变量时（安卓壳、命令行、测试）文件名与以前一字不变。
 - 试玩台：壳额外每 ~600ms 拉 `GET /api/lab/seats`；`busy` 从 false→true 那一刻给缺的座位补标签
 - 壳模式下 `shell.js` 会设 `window.__PVP_SHELL__ = true`；`web/lab.js` 据此给 `/api/lab/start` 传 `open_tabs:false`

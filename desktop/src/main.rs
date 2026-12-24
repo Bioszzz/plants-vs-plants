@@ -501,12 +501,16 @@ fn find_python() -> String {
 
 // ------------------------------------------------------------------ 启动入口（后台线程）
 
-/// 入口实例的端口文件标签，如 `webui-2`。
+/// 入口实例的端口文件标签，如 `webui-<pid>-2`。
 /// ★ 安卓 POC 一个入口可以多开（点一次入口 = 新开一个独立实例），桌面壳照抄：
 ///   同一入口的 #1 / #2 各自跑一个 python 进程，端口文件必须分开，否则后起的会把先起的端口号覆盖掉。
+/// ★★ 桌面壳本身也可以同时开多个实例，而且多个实例可能共用同一个项目根（同一份 `.cache/`）：
+///   只带 `<入口>-<序号>` 的话，两个壳的 #1 会读写同一份 `port-lab-1.txt`，后开的壳会把先开的
+///   端口号覆盖掉 / 启动前还会把先开的端口文件删掉 → 两个壳互相串台（试玩台会连到另一边的
+///   座位，看起来就是座位/电脑没连上）。所以标签里加上壳进程 PID，每个壳一份命名空间。
 ///   `paths.write_port` 看到环境变量 PVP_PORT_TAG 就把端口写到 `.cache/port-<tag>.txt`。
 fn port_tag(entry: Entry, seq: u32) -> String {
-    format!("{}-{}", entry.port_key(), seq)
+    format!("{}-{}-{}", entry.port_key(), std::process::id(), seq)
 }
 
 /// 单实例入口：同一时间只保留一个后台（植物图鉴只有一份数据、一个端口）。
@@ -2804,5 +2808,14 @@ mod zoom_tests {
         assert!(!is_single_instance(Entry::Webui));
         assert!(!is_single_instance(Entry::Host));
         assert!(!is_single_instance(Entry::Lab));
+    }
+
+    #[test]
+    fn port_tag_namespaces_desktop_processes() {
+        let a = port_tag(Entry::Lab, 1);
+        let b = port_tag(Entry::Lab, 2);
+        assert!(a.contains(&format!("-{}-", std::process::id())));
+        assert_ne!(a, b);
+        assert_ne!(port_tag(Entry::Lab, 1), port_tag(Entry::Webui, 1));
     }
 }
