@@ -17,6 +17,7 @@ let ME = 0;              // 我是几号 —— 由服务端的 hello 告诉我�
 let TOTAL = 0;
 let catalog = [];        // 图鉴（含代价等富数据），用来渲染选牌卡片
 const PICKER_NS = 'picker';   // 选植物偏好：自配卡组 / 排序 / 使用次数（options.js）
+const UI_NS = 'ui';           // 界面显示：植物卡片图/大小、玩家卡片大小、存活环大小
 let PICKER_DIRTY = false;     // 设置弹层里改过选牌配置 → 关闭时重画当前题
 let busy = false;        // 防连点：提交后锁住，收到下一个 ask 才解锁
 let connected = false;
@@ -87,6 +88,61 @@ function teamBadge(idx, st) {
   return '<span class="tbadge' + (same ? ' same' : '') +
     '" style="--tc:' + teamColor(no) + '">' + (same ? '同队' : '队' + no) + '</span>';
 }
+
+/* ---------- 界面显示参数（1.0 冻结前加入） ----------
+   · 只改本机界面的 CSS 变量/body class，不影响规则与结算；
+   · 存在 .cache/options.json 的 ui 段：pickArt（植物卡片旁的图片开关，默认关，
+     和手机端的紧凑卡片一致）、pickScale / playerScale / ringScale（75%~150%，默认 1）。
+   · 存活环的节点坐标是 JS 按半径算的，所以改 ringScale 后要重画一次环。 */
+const UI_DEFAULTS = { pickArt: false, pickScale: 1, playerScale: 1, ringScale: 1 };
+let UI_RING_APPLIED = null;
+
+function uiClampScale(v, dflt) {
+  var n = Number(v);
+  if (!isFinite(n)) return dflt;
+  return Math.max(0.75, Math.min(1.5, Math.round(n * 100) / 100));
+}
+
+function loadUiPrefs() {
+  var raw = optGet(UI_NS);
+  return {
+    pickArt: (typeof raw.pickArt === 'boolean') ? raw.pickArt : UI_DEFAULTS.pickArt,
+    pickScale: uiClampScale(raw.pickScale, UI_DEFAULTS.pickScale),
+    playerScale: uiClampScale(raw.playerScale, UI_DEFAULTS.playerScale),
+    ringScale: uiClampScale(raw.ringScale, UI_DEFAULTS.ringScale)
+  };
+}
+
+function applyUiPrefs(pref) {
+  var p = pref || loadUiPrefs();
+  var root = document.documentElement;
+  root.style.setProperty('--pick-scale', String(p.pickScale));
+  root.style.setProperty('--pcard-scale', String(p.playerScale));
+  root.style.setProperty('--ring-scale', String(p.ringScale));
+  if (document.body) document.body.classList.toggle('pick-art-off', !p.pickArt);
+  if (lastState && UI_RING_APPLIED !== null && UI_RING_APPLIED !== p.ringScale) {
+    renderRing(lastState);
+  }
+  UI_RING_APPLIED = p.ringScale;
+  return p;
+}
+
+function saveUiPrefs(patch) {
+  optSet(UI_NS, patch);
+  return applyUiPrefs(loadUiPrefs());
+}
+
+function uiSyncSliders(p) {
+  [['set-pick-scale', 'pickScale'], ['set-player-scale', 'playerScale'],
+   ['set-ring-scale', 'ringScale']].forEach(function (pair) {
+    var el = $(pair[0]), out = $(pair[0] + '-val');
+    var pct = Math.round(p[pair[1]] * 100);
+    if (el) el.value = String(pct);
+    if (out) out.textContent = pct + '%';
+  });
+}
+
+applyUiPrefs(loadUiPrefs());
 
 /* ---------- 启动 ---------- */
 fetch('/api/catalog').then(r => r.json()).then(d => {
@@ -671,9 +727,12 @@ function renderBoard(st) {
      窄屏覆盖就在那个 @media 里，前端不用再判断窗口宽度。 */
 function ringRadius() {
   const cs = getComputedStyle(document.documentElement);
-  const size = parseFloat(cs.getPropertyValue('--ring-size')) || 340;
+  // ★ --ring-size 现在是 calc(基础尺寸 × --ring-scale)，parseFloat 读不出数；
+  //   改为直接读基础尺寸 --ring-base 与缩放 --ring-scale（与 style.css 同一套）。
+  const base = parseFloat(cs.getPropertyValue('--ring-base')) || 340;
+  const scale = parseFloat(cs.getPropertyValue('--ring-scale')) || 1;
   const node = parseFloat(cs.getPropertyValue('--ring-node')) || 96;
-  return Math.max(40, size / 2 - (node / 2 + 10));
+  return Math.max(40, (base * scale) / 2 - (node / 2 + 10));
 }
 
 function renderRing(st) {
@@ -1175,6 +1234,9 @@ function renderSettings() {
   const o = loadPicker();
   $('set-deck-on').checked = o.deckOn;
   $('set-sort').value = o.sort;
+  const ui = loadUiPrefs();
+  $('set-pick-art').checked = ui.pickArt;
+  uiSyncSliders(ui);
   renderDeckEditor();
 }
 
@@ -1208,6 +1270,26 @@ function closeSettings() {
   $('set-sort').onchange = (e) => {
     savePicker({ sort: e.target.value === 'default' ? 'default' : 'freq' });
   };
+  $('set-pick-art').onchange = (e) => {
+    saveUiPrefs({ pickArt: !!e.target.checked });
+  };
+  [['set-pick-scale', 'pickScale'], ['set-player-scale', 'playerScale'],
+   ['set-ring-scale', 'ringScale']].forEach(([id, key]) => {
+    const el = $(id), out = $(id + '-val');
+    if (!el) return;
+    el.oninput = () => {
+      const pct = parseInt(el.value, 10) || 100;
+      if (out) out.textContent = pct + '%';
+      const p = loadUiPrefs();
+      p[key] = pct / 100;
+      applyUiPrefs(p);
+    };
+    el.onchange = () => {
+      const pct = parseInt(el.value, 10) || 100;
+      if (out) out.textContent = pct + '%';
+      saveUiPrefs({ [key]: pct / 100 });
+    };
+  });
   $('deck-q').oninput = renderDeckEditor;
   $('deck-list').onclick = (e) => {
     const b = e.target.closest('button[data-op]');

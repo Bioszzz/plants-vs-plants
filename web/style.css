@@ -30,8 +30,22 @@
      ★ 以前 340/96 是写死在 .ring-circle / .ring-node 里的，app.js 又硬编码
        半径 R=112 去算节点坐标，三处对不上就没法缩小。现在 JS 只读这两个变量
        算半径（见 app.js 的 ringMetrics），所以「缩环」只改 CSS 一处。 */
-  --ring-size: 340px;
+  --ring-base: 340px;
   --ring-node: 96px;
+  /* 【1.0】--ring-scale 由设置里的「存活环大小」经 JS 写在内联样式上（默认 1）；
+     --ring-size 只是给 CSS 用的推导值，JS 算半径直接读 --ring-base 与 --ring-scale。 */
+  --ring-scale: 1;
+  --ring-size: calc(var(--ring-base) * var(--ring-scale));
+  /* 【1.0】选牌卡片 / 玩家卡片尺寸：同样由设置经 JS 写 --*-scale（75%~150%）。
+     ※ 手机断点在文件末尾覆盖 --pick-min / --pick-gap / --pcard-min 等基础值。 */
+  --pick-min: 100px;
+  --pick-gap: 6px;
+  --pick-scale: 1;
+  --pcard-min: 168px;
+  --pcard-gap: 6px;
+  --pcard-px: 9px;
+  --pcard-py: 7px;
+  --pcard-scale: 1;
 }
 
 * { box-sizing: border-box; }
@@ -137,14 +151,14 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 /* ---------- 场面：玩家卡片（0.3.1 紧凑版：存活环下面不再占大块高度） ---------- */
 #players {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(calc(var(--pcard-min) * var(--pcard-scale, 1)), 1fr));
+  gap: calc(var(--pcard-gap) * var(--pcard-scale, 1));
 }
 .pcard {
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 7px 9px;
+  border-radius: calc(9px * var(--pcard-scale, 1));
+  padding: calc(var(--pcard-py) * var(--pcard-scale, 1)) calc(var(--pcard-px) * var(--pcard-scale, 1));
   transition: transform .15s, border-color .15s, box-shadow .15s;
 }
 .pcard.me { border-color: var(--green-dim); }
@@ -158,26 +172,28 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 
 .pcard-head {
   display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 4px; gap: 5px;
+  margin-bottom: calc(4px * var(--pcard-scale, 1)); gap: calc(5px * var(--pcard-scale, 1));
 }
 .pname {
-  min-width: 0; font-size: 12px; font-weight: 500; line-height: 1.25;
+  min-width: 0; font-size: calc(12px * var(--pcard-scale, 1)); font-weight: 500; line-height: 1.25;
   overflow-wrap: anywhere;
 }
-.pname .tag-me { color: var(--green); font-size: 10px; margin-left: 4px; }
+.pname .tag-me { color: var(--green); font-size: calc(10px * var(--pcard-scale, 1)); margin-left: calc(4px * var(--pcard-scale, 1)); }
 
 /* 生命：用格子表示，1 条命 = 2 格 */
-.hp { display: flex; gap: 2px; flex: none; }
+.hp { display: flex; gap: calc(2px * var(--pcard-scale, 1)); flex: none; }
 .hp i {
-  width: 8px; height: 8px; border-radius: 2px;
+  width: calc(8px * var(--pcard-scale, 1)); height: calc(8px * var(--pcard-scale, 1));
+  border-radius: calc(2px * var(--pcard-scale, 1));
   background: var(--danger); display: block;
 }
 .hp i.half { background: linear-gradient(90deg, var(--danger) 50%, #3a2a2a 50%); }
 .hp i.empty { background: #333b36; }
 
-.stats { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 4px; }
+.stats { display: flex; flex-wrap: wrap; gap: calc(3px * var(--pcard-scale, 1)); margin-bottom: calc(4px * var(--pcard-scale, 1)); }
 .stat {
-  font-size: 10px; line-height: 1.35; padding: 1px 6px; border-radius: 999px;
+  font-size: calc(10px * var(--pcard-scale, 1)); line-height: 1.35;
+  padding: calc(1px * var(--pcard-scale, 1)) calc(6px * var(--pcard-scale, 1)); border-radius: 999px;
   background: var(--chip-bg); border: 1px solid var(--line); color: var(--text-dim);
 }
 .stat b { color: var(--text); font-weight: 500; }
@@ -187,16 +203,17 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 .stat.immune { color: var(--immune); border-color: #4d3f6b; }
 
 /* 场上植物 */
-.slot { display: flex; align-items: center; gap: 6px; }
+.slot { display: flex; align-items: center; gap: calc(6px * var(--pcard-scale, 1)); }
 .plant-art {
-  width: 28px; height: 28px; border-radius: 7px; flex: 0 0 auto;
+  width: calc(28px * var(--pcard-scale, 1)); height: calc(28px * var(--pcard-scale, 1));
+  border-radius: calc(7px * var(--pcard-scale, 1)); flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; font-weight: 500; color: #0e1512;
+  font-size: calc(13px * var(--pcard-scale, 1)); font-weight: 500; color: #0e1512;
   box-shadow: inset 0 0 0 1px rgba(0,0,0,.25);
 }
 .slot-info { min-width: 0; }
-.slot-name { font-size: 12px; line-height: 1.25; }
-.slot-sub { font-size: 10px; line-height: 1.3; color: var(--text-dim); }
+.slot-name { font-size: calc(12px * var(--pcard-scale, 1)); line-height: 1.25; }
+.slot-sub { font-size: calc(10px * var(--pcard-scale, 1)); line-height: 1.3; color: var(--text-dim); }
 .slot-sub .broken { color: var(--danger); }
 .slot-sub .inert { color: var(--gold); }
 
@@ -251,8 +268,8 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 /* 植物选牌网格：紧凑密度，一屏尽量多看几株（手机 3 列 / 桌面 8 列） */
 .picker {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--pick-min) * var(--pick-scale, 1)), 1fr));
+  gap: calc(var(--pick-gap) * var(--pick-scale, 1));
   max-height: 320px; overflow-y: auto; padding-right: 4px;
 }
 .pick {
@@ -267,20 +284,37 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 }
 .pick:disabled { opacity: .4; cursor: default; }
 /* 【v0.53】卡片只剩两行：编号 / 名字 / 耗种。整段简介在悬停浮层里（#ptip）。 */
-.pick-art {
-  width: 20px; height: 20px; border-radius: 6px; flex: 0 0 auto;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 500; color: #0e1512;
+.pick {
+  gap: calc(6px * var(--pick-scale, 1));
+  border-radius: calc(8px * var(--pick-scale, 1));
+  padding: calc(5px * var(--pick-scale, 1)) calc(7px * var(--pick-scale, 1));
 }
+.pick-art {
+  width: calc(20px * var(--pick-scale, 1)); height: calc(20px * var(--pick-scale, 1));
+  border-radius: calc(6px * var(--pick-scale, 1)); flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+  font-size: calc(11px * var(--pick-scale, 1)); font-weight: 500; color: #0e1512;
+}
+/* 【1.0】设置里关掉「植物卡片图片」→ 隐藏占位图（默认关，和手机端一致）。
+   以前是 @media 写死手机隐藏；现在由设置控制，手机/桌面都可以自己开。 */
+body.pick-art-off .pick-art { display: none; }
+body.pick-art-off .pick { gap: 0; }
 .pick-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.pick-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.pick-line { display: flex; align-items: center; gap: calc(4px * var(--pick-scale, 1)); min-width: 0; }
 .pick-name {
-  font-size: 12px; font-weight: 500; line-height: 1.3;
+  font-size: calc(12px * var(--pick-scale, 1)); font-weight: 500; line-height: 1.3;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .pick-cost {
-  font-size: 10px; line-height: 1.3; color: var(--gold);
+  font-size: calc(10px * var(--pick-scale, 1)); line-height: 1.3; color: var(--gold);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pick .pick-no {
+  min-width: calc(18px * var(--pick-scale, 1));
+  padding: 0 calc(3px * var(--pick-scale, 1));
+  font-size: calc(10px * var(--pick-scale, 1));
+  border-radius: calc(4px * var(--pick-scale, 1));
+  line-height: calc(14px * var(--pick-scale, 1));
 }
 
 /* 【v0.53】植物简介浮层（悬停展开）—— 卡片瘦身的配套。
@@ -720,6 +754,19 @@ details.adv > summary:hover { color: var(--text); }
 .set-select option { background: var(--input-bg); color: var(--text); }
 .set-row .btn { padding: 7px 12px; font-size: 12px; }
 .set-hint { font-size: 11px; line-height: 1.55; color: var(--text-dim); margin: 8px 0 0; }
+/* 【1.0】界面显示：三条缩放滑杆 */
+.set-slider {
+  display: flex; align-items: center; gap: 10px;
+  margin-top: 8px; font-size: 12px; color: var(--text-dim);
+}
+.set-slider label { flex: 0 0 7.5em; color: var(--text); }
+.set-slider input[type="range"] {
+  flex: 1 1 auto; min-width: 0; accent-color: var(--green); cursor: pointer;
+}
+.set-slider .set-val {
+  flex: none; width: 3.2em; text-align: right; color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
 
 /* 【v0.25】房间规则勾选项（房主控制台 / 多开试玩台各一处）。
    【0.2.16】改成和整页一致的选项卡：每个规则一张 card 底 + 描边圆角，
@@ -967,6 +1014,13 @@ details.adv > summary:hover { color: var(--text); }
 }
 /* 同队 = 实心（这是玩家最需要一眼看见的那一条） */
 .tbadge.same { background: var(--tc, var(--gold)); color: #121815; font-weight: 700; }
+.pcard .tbadge {
+  font-size: calc(11px * var(--pcard-scale, 1));
+  line-height: calc(15px * var(--pcard-scale, 1));
+  padding: 0 calc(5px * var(--pcard-scale, 1));
+  margin-left: calc(5px * var(--pcard-scale, 1));
+  border-radius: calc(6px * var(--pcard-scale, 1));
+}
 .ring-node.teamed { border-width: 2px; }
 .rn-team {
   display: block; font-size: 10px; line-height: 12px;
@@ -1030,7 +1084,12 @@ details.adv > summary:hover { color: var(--text); }
    ★ 断点取 560px：再宽就该用桌面布局（平板横屏仍是桌面版）。
    ========================================================== */
 @media (max-width: 560px) {
-  :root { --ring-size: 252px; --ring-node: 76px; }
+  :root {
+    --ring-base: 252px; --ring-node: 76px;
+    --pick-min: 92px; --pick-gap: 5px;
+    --pcard-min: 0px; --pcard-gap: 5px;
+    --pcard-px: 7px; --pcard-py: 6px;
+  }
 
   #app {
     /* 四边都让开安全区：viewport-fit=cover 之后，横屏的刘海会压住左/右键，
@@ -1053,18 +1112,13 @@ details.adv > summary:hover { color: var(--text); }
   /* 战报与选牌：按屏高百分比分，不再写死 220 / 300px */
   #log { max-height: 34vh; }
   #logwrap #log { max-height: 34vh; }
-  /* 选牌：手机三列紧凑卡（隐藏纯装饰的首字色块，给 5 字植物名让位） */
-  .picker { max-height: 50vh; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 5px; }
-  .pick { padding: 5px 6px; gap: 0; }
-  .pick-art { display: none; }
-  .pick-name { font-size: 12px; }
+  /* 选牌：手机紧凑卡（是否显示占位图由设置里的开关决定，不再写死隐藏） */
+  .picker { max-height: 50vh; }
   .pk-tools { gap: 5px 6px; }
   .tcard { min-width: 108px; padding: 10px 12px; }
   .settings-card { padding: 14px 13px; }
   .deck-pool { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
-  #players { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
-  .pcard { padding: 6px 7px; }
-  .plant-art { width: 24px; height: 24px; font-size: 12px; }
+  #players { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .deck-grip { width: 30px; }
 
   .btn { padding: 12px 18px; }

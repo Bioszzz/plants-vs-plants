@@ -170,8 +170,34 @@
 <div id="settings" class="overlay settings-overlay hidden">
   <div class="connect-card settings-card">
     <div class="set-head">
-      <h1>选牌设置</h1>
+      <h1>设置</h1>
       <button class="chip" id="set-close" type="button">关闭</button>
+    </div>
+
+    <div class="set-block">
+      <div class="panel-title">界面显示</div>
+      <div class="prefs">
+        <label>
+          <input type="checkbox" id="set-pick-art">
+          <span><b>显示植物卡片图片</b> —— 目前只有首字占位色块；关闭后卡片更紧凑（默认关闭，对标手机端）</span>
+        </label>
+      </div>
+      <div class="set-slider">
+        <label for="set-pick-scale">植物卡片大小</label>
+        <input type="range" id="set-pick-scale" min="75" max="150" step="5" value="100">
+        <span class="set-val" id="set-pick-scale-val">100%</span>
+      </div>
+      <div class="set-slider">
+        <label for="set-player-scale">玩家卡片大小</label>
+        <input type="range" id="set-player-scale" min="75" max="150" step="5" value="100">
+        <span class="set-val" id="set-player-scale-val">100%</span>
+      </div>
+      <div class="set-slider">
+        <label for="set-ring-scale">存活环大小</label>
+        <input type="range" id="set-ring-scale" min="75" max="150" step="5" value="100">
+        <span class="set-val" id="set-ring-scale-val">100%</span>
+      </div>
+      <p class="set-hint">以上只影响界面显示，保存在本机 options 配置里；手机和桌面各自独立，可按设备分别调整。</p>
     </div>
 
     <div class="set-block">

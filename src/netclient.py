@@ -270,12 +270,14 @@ def _describe_ask(m, state=None, my_idx=None):
             lines.append("  - %s" % (item.get("line") if isinstance(item, dict) else item))
     elif kind == "release":
         lines.append("  要释放【%s】吗？答 true/y 或 false/n" % m.get("plant", "?"))
-    elif kind in ("target", "targets"):
-        if kind == "targets":
-            lines.append("  要选 %s 个不同目标%s" % (
-                m.get("count", "?"), "（可全选，也可空目标）" if m.get("default_all") else ""))
-        elif m.get("shot"):
+    elif kind == "target":
+        if m.get("shot"):
             lines.append("  连击第 %s/%s 发" % (m.get("shot"), m.get("shots")))
+        for c in m.get("cands") or []:
+            lines.append(_format_cand(c))
+    elif kind == "targets":
+        lines.append("  要选 %s 个不同目标%s" % (
+            m.get("count", "?"), "（可全选，也可空目标）" if m.get("default_all") else ""))
         for c in m.get("cands") or []:
             lines.append(_format_cand(c))
     elif kind == "burst_split":
