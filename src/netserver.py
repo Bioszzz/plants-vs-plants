@@ -879,7 +879,18 @@ class Room:
             start_seeds = 0
 
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # ★ Windows 的 SO_REUSEADDR 允许两个进程同时绑在同一端口（谁收连接不确定）：
+        #   两个不同目录的桌面试玩台各开一局时会都挑中 8100 且都 bind 成功，座位页
+        #   连到另一边的房间，表现就是座位 / 电脑没连上。改用独占绑定，端口被占就让
+        #   bind 直接失败（上层自动挑端口会跳过真正在监听的端口）。
+        if sys.platform == "win32":
+            ex = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if ex is not None:
+                srv.setsockopt(socket.SOL_SOCKET, ex, 1)
+            else:
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        else:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             srv.bind(("", game_port))
             srv.listen(total)

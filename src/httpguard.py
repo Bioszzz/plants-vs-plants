@@ -29,6 +29,8 @@
 
 import ipaddress
 import json
+import os
+import socket
 import threading
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -263,9 +265,22 @@ class HttpServer(ThreadingHTTPServer):
     """
 
     daemon_threads = True
-    allow_reuse_address = True
+    # ★ Windows 上 SO_REUSEADDR 允许两个进程同时监听同一端口（后开的会把连接分走），
+    #   本地 HTTP 服务不能用它；改用 SO_EXCLUSIVEADDRUSE，被占就直接 bind 失败。
+    #   POSIX 仍保留 SO_REUSEADDR（TIME_WAIT 后可立刻重绑）。
+    allow_reuse_address = (os.name != "nt")
     request_queue_size = 64
     max_handlers = MAX_HANDLERS
+
+    def server_bind(self):
+        if os.name == "nt":
+            opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if opt is not None:
+                try:
+                    self.socket.setsockopt(socket.SOL_SOCKET, opt, 1)
+                except OSError:
+                    pass
+        ThreadingHTTPServer.server_bind(self)
 
     def __init__(self, *args, **kwargs):
         self._slots = threading.BoundedSemaphore(self.max_handlers)

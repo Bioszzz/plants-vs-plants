@@ -93,12 +93,17 @@ def _as_int(v, default):
         return default
 
 
-def _free_port(preferred, tries=40):
-    """从 preferred 起找一个本机空闲端口；找不到返回 0。"""
+def _free_port(preferred, tries=40, host="127.0.0.1"):
+    """从 preferred 起找一个本机空闲端口；找不到返回 0。
+
+    ★ 探测用的 host 必须和真正要绑的地址一致：游戏端监听的是 ""（0.0.0.0），
+      Windows 上如果只探 127.0.0.1，哪怕别的进程正在 0.0.0.0 上监听同一端口，
+      plain bind 也会成功 → 误判空闲。座位 HTTP 服务监听 127.0.0.1，仍用默认值。
+    """
     for p in range(preferred, preferred + tries):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            s.bind(("127.0.0.1", p))
+            s.bind((host, p))
         except OSError:
             s.close()
             continue
@@ -309,7 +314,7 @@ class Lab:
         if not (0 <= game_port <= 65535):
             return False, "游戏端口要在 0 ~ 65535 之间（0 = 自动挑）"
         if game_port == 0:
-            game_port = _free_port(GAME_PORT_BASE)
+            game_port = _free_port(GAME_PORT_BASE, host="")
             if not game_port:
                 return False, "从 %d 起找不到空闲的游戏端口" % GAME_PORT_BASE
 
