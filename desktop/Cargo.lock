@@ -1557,7 +1557,7 @@ dependencies = [
 
 [[package]]
 name = "pvp-desktop"
-version = "0.1.5-rc.1"
+version = "0.1.5-rc.2"
 dependencies = [
  "serde_json",
  "tao",

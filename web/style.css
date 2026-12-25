@@ -193,6 +193,11 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
 }
 .hp i.half { background: linear-gradient(90deg, var(--danger) 50%, #3a2a2a 50%); }
 .hp i.empty { background: #333b36; }
+/* 【1.1】盲人规则：血格位置也不显示，只放一个 ?（真值不从界面露出来） */
+.hp.blind-q {
+  align-items: center; color: var(--text-dim);
+  font-size: calc(11px * var(--pcard-scale, 1)); font-weight: 500; line-height: 1;
+}
 
 .stats { display: flex; flex-wrap: wrap; gap: calc(3px * var(--pcard-scale, 1)); margin-bottom: calc(4px * var(--pcard-scale, 1)); }
 .stat {
@@ -287,6 +292,10 @@ body.codex-page { background: var(--canvas); --scroll-track: var(--canvas); }
   transform: translateY(-1px); border-color: var(--green); background: var(--card-hi);
 }
 .pick:disabled { opacity: .4; cursor: default; }
+/* 【1.1】出不起的植物：只做灰度/淡化提示，仍然可点（不设 disabled、
+   不加 pointer-events:none）；真正付不起会由引擎判成“空”且不耗种。 */
+.pick.unaffordable { filter: grayscale(1); opacity: .55; }
+.pick.unaffordable:hover:not(:disabled) { opacity: .75; }
 /* 【v0.53】卡片只剩两行：编号 / 名字 / 耗种。整段简介在悬停浮层里（#ptip）。 */
 .pick {
   gap: calc(6px * var(--pick-scale, 1));

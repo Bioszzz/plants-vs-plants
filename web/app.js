@@ -33,6 +33,16 @@ let MY_NAME = '';        // 【v0.35】我给自己起的名字（空 = 不起�
 let RING_PICK = null;
 // 【v0.36】最近一次收到的场面（setRingPick 要按它重画存活环，不必等下一帧 state）。
 let lastState = null;
+
+/* 【1.1】「盲人」规则：界面不显示任何人的生命、种子数，选植物也不标出不起。
+   ★ 数值仍由引擎下发并照常参与结算；这里只负责显示层不露数字（防一眼看穿，不防抓包）。
+   ★ 选牌灰显也在这条规则下关掉 —— 否则"哪些牌灰了"会反推出自己的种子数。 */
+function blindOn() {
+  return !!(lastState && lastState.rules && lastState.rules.blind);
+}
+function blindVal(v) {
+  return blindOn() ? '?' : v;
+}
 // 【v0.60】当前正在显示的那道题 —— 图鉴（/api/catalog）比 SSE 晚到时用它重画。
 //   ★ 必踩场景：页面打开时服务端【已经有一道题在等】（试玩台、刷新页面、重连）。
 //     ask 走 SSE 先到 → 选牌界面已经画出来，可 catalog 还是空数组 →
@@ -41,6 +51,9 @@ let CUR_ASK = null;
 // 【v0.62】上一次画题时用过的队伍签名 —— 队伍关系变了要把当前题面补画一次
 //   （与 v0.60 的图鉴同一类问题：题先到、场面后到，画题时 teams 还是空的）。
 let TEAM_SIG = '';
+// 【1.1】「盲人」开关签名：题先到、场面后到，或状态里 rules 晚到时要补画一次题面
+//   （否则 runPlant 画题时 lastState 还是旧/空的，生命/种子会被露出来）。
+let BLIND_SIG = null;
 
 /* 【v0.74】触屏判定。
    ★ 为什么要它：这套界面的简介是「悬停浮层」（#ptip），手指没有悬停 ——
@@ -419,6 +432,7 @@ function resetBoard() {
   if (ex) ex.innerHTML = '';
   lastState = null;      // 否则存活环会照着上一局的 state 画
   TEAM_SIG = '';         // 队伍签名归零，新局的队伍关系才会触发"补画"
+  BLIND_SIG = null;      // 盲人签名归零，新局第一帧 state 会按规则补画题面
   CUR_ASK = null;
   RING_PICK = null;
 }
@@ -839,10 +853,17 @@ function renderBoard(st) {
   //   ★ 判据只认"关系真的变了"（签名比较），且只在还没提交（!busy）时重画 ——
   //     否则会清掉玩家已经点好的选择、或盖掉"已提交，等待其他玩家"。
   const sig = JSON.stringify(st.teams || []);
+  let needRedraw = false;
   if (sig !== TEAM_SIG) {
     TEAM_SIG = sig;
-    if (CUR_ASK && !busy) redrawAsk();
+    needRedraw = true;
   }
+  const bsig = blindOn();
+  if (bsig !== BLIND_SIG) {
+    BLIND_SIG = bsig;
+    needRedraw = true;
+  }
+  if (needRedraw && CUR_ASK && !busy) redrawAsk();
 }
 
 /* 【v0.35】存活环：还活着的人按座位围成一圈，实时摘人。
@@ -1009,17 +1030,25 @@ function renderTags(marks) {
 }
 
 function boardHtml(p) {
+  const blind = blindOn();
   let hp = '';
-  const full = Math.floor(p.hp / 2), half = p.hp % 2;
-  for (let i = 0; i < full; i++) hp += '<i></i>';
-  if (half) hp += '<i class="half"></i>';
-  if (!p.hp) hp = '<i class="empty"></i>';
+  let hpCls = 'hp';
+  if (blind) {
+    hp = '?';
+    hpCls += ' blind-q';
+  } else {
+    const full = Math.floor(p.hp / 2), half = p.hp % 2;
+    for (let i = 0; i < full; i++) hp += '<i></i>';
+    if (half) hp += '<i class="half"></i>';
+    if (!p.hp) hp = '<i class="empty"></i>';
+  }
 
   // 【v0.63】★ 血量必须有个数字 —— 用户 2026-10-23："角色卡片里有种子，防御，
   //   但居然没有血量，不合理"。上面那排小方块只是"几条命"的图示，
   //   半条命/破防之后根本读不出精确值；这里补一个和「种子」并列的数字。
-  let stats = '<span class="stat">生命 <b>' + (p.hp_text || p.hp) + '</b></span>';
-  stats += '<span class="stat">种子 <b>' + p.seeds + '</b></span>';
+  //   【1.1】「盲人」开着时，血格与两个数字都换成 ?（只遮显示，真值仍在 state 里）。
+  let stats = '<span class="stat">生命 <b>' + blindVal(p.hp_text || p.hp) + '</b></span>';
+  stats += '<span class="stat">种子 <b>' + blindVal(p.seeds) + '</b></span>';
   if (p.water) stats += '<span class="stat water">水滴 <b>' + p.water + '</b></span>';
   if (p.fire) stats += '<span class="stat fire">火种 <b>' + p.fire + '/' + p.fire_burst_at + '</b></span>';
   // 【v0.18】超防：不画出来的话，对手会以为自己打中了（伤害其实被吞了）
@@ -1055,7 +1084,7 @@ function boardHtml(p) {
   return '<div class="pcard-head"><div class="pname">' + esc(p.name_tag || p.name) +
     (p.idx === ME ? '<span class="tag-me">你</span>' : '') +
     teamBadge(p.idx) +          // 【v0.62】谁跟谁一队 —— 玩家卡上也要能一眼看见
-    '</div><div class="hp">' + hp + '</div></div>' +
+    '</div><div class="' + hpCls + '">' + hp + '</div></div>' +
     '<div class="stats">' + stats + '</div>' + slot;
 }
 
@@ -1606,11 +1635,18 @@ function uiResetRange(key) {
 
 function renderPlant(ev) {
   const own = ev.own || {};
+  const blind = blindOn();
   // 用服务端发来的候选清单（它才是权威的），富数据从图鉴里取
   let all = catalog;
   if (ev.catalog) {
-    all = ev.catalog.map(x => catalog.find(p => p.name === x.name) ||
-      { name: x.name, line: x.line, cost_seed: 0, cost_hp: 0 });
+    all = ev.catalog.map(x => {
+      const found = catalog.find(p => p.name === x.name);
+      const item = found ? Object.assign({}, found) :
+        { name: x.name, line: x.line, cost_seed: 0, cost_hp: 0 };
+      // 【1.1】affordable 的唯一真源是服务端；合并时保留，别被图鉴对象覆盖丢。
+      item.affordable = x.affordable;
+      return item;
+    });
   }
   let opts = loadPicker();
   let plan = Picker.plan(all, opts);
@@ -1622,7 +1658,7 @@ function renderPlant(ev) {
   // 工具栏只留两个紧凑下拉 + 管理入口；增删改序都收在设置弹层里。
   const deckLabel = '我的卡组' + (opts.deck.length ? ' (' + opts.deck.length + ')' : '（空）');
   let h = '<div class="qtip">出牌阶段 —— 选一株植物（暗选，全员同时）</div>' +
-    '<div class="qsub">你的生命 ' + own.hp + ' · 种子 ' + own.seeds + '</div>' +
+    '<div class="qsub">你的生命 ' + blindVal(own.hp) + ' · 种子 ' + blindVal(own.seeds) + '</div>' +
     '<div class="pk-tools">' +
       '<label class="pk-field"><span>卡组</span><select id="pk-deck">' +
         '<option value="all"' + (!opts.deckOn ? ' selected' : '') + '>全部</option>' +
@@ -1663,7 +1699,12 @@ function renderPlant(ev) {
       //   「生命之花」那条 p.line 有 197 字，在 148px 宽的卡里能撑 6 行 ——
       //   一屏只看得见四五株。现在卡里只留 编号 / 名字 / 耗种，
       //   整段简介挪到【悬停浮层】（showPlantTip，见本文件 renderPlant 上方）。
-      cards += '<button class="pick" data-v="' + esc(p.name) + '">' +
+      // 【1.1】出不起只加样式灰显（.unaffordable），不改 disabled / 点击逻辑：
+      //   玩家仍可点，是否变“空”照旧由引擎 phase_choose 判定。
+      //   「盲人」开着时完全不标灰（否则灰显会反推自己的种子数）。
+      const unaffordable = !blind && p.affordable === false;
+      cards += '<button class="pick' + (unaffordable ? ' unaffordable' : '') +
+        '" data-v="' + esc(p.name) + '">' +
         '<span class="pick-art" style="' + artStyle(p.name) + '">' + esc(p.name.charAt(0)) + '</span>' +
         '<span class="pick-body">' +
           '<span class="pick-line"><span class="pick-no">' + esc(p.no || '??') + '</span>' +
@@ -1788,11 +1829,14 @@ function renderCharge(ev) {
   });
   const upIcon = UP_ICON;
   const downIcon = DOWN_ICON;
+  const seedNote = blindOn()
+    ? '现有种子数不可见；输入上限仍是你的真实种子数（超过现有种子会【整次作废】，这里已限制）。'
+    : '现有 ' + seeds + ' 颗种子；最多充 ' + seeds +
+      ' 颗（超过现有种子会【整次作废】，这里已限制上限）。';
   setDeck(qfrom(own) + '<div class="qtip">充能</div>' +
     (proxy ? '<div class="qsub devour-hint">★ ' + esc(proxy) + '</div>' : '') +
     '<div class="qsub charge-formula"><b>公式 / 效果：</b>' + esc(hint) + '</div>' +
-    '<div class="qsub">现有 ' + seeds +
-    ' 颗种子；最多充 ' + seeds + ' 颗（超过现有种子会【整次作废】，这里已限制上限）。</div>' +
+    '<div class="qsub">' + seedNote + '</div>' +
     '<div class="qsub charge-preview" id="cprev"></div>' +
     '<div class="numrow"><span class="stepper">' +
     '<input id="num" type="number" min="0" max="' + seeds + '" value="0">' +
@@ -1855,12 +1899,13 @@ function targetSub(c, noTeam) {
   //   【v0.62】末尾补一个队伍徽标（同队 / 队N）。调用方已经自己写了"已是队友"
   //   这类文字时传 noTeam=true，免得两套说法并排。
   const tb = noTeam ? '' : teamBadge(c.idx);
+  const hp = blindVal(c.hp);
   if (c.devour === null || c.devour === undefined) {
-    return '生命 ' + c.hp + ' · ' + c.plant + '（防' + c.fang + '）' + tb;
+    return '生命 ' + hp + ' · ' + c.plant + '（防' + c.fang + '）' + tb;
   }
   const eff = (c.fang_eff === undefined) ? c.fang : c.fang_eff;
-  return '生命 ' + c.hp + ' · ' + c.plant + '（有效防' + eff + '）' +
-    ' · 可夺种 ' + (c.seeds || 0) + ' · ' +
+  return '生命 ' + hp + ' · ' + c.plant + '（有效防' + eff + '）' +
+    ' · 可夺种 ' + blindVal(c.seeds || 0) + ' · ' +
     (c.devour ? '<span class="ok">★吞得动</span>'
               : '<span class="no">×吞不动</span>') + tb;
 }
@@ -2067,9 +2112,9 @@ function renderSeedHeir(ev) {
   cands.forEach(c => {
     // 这一题关心的是"他现在手上多少种子"，而不是噬魂那种"可夺种"，
     //   所以副标题自己拼，不复用 targetSub（它会去念 devour 门槛）。
-    const sub = '生命 ' + (c.hp || '?') + ' · 场上 ' + (c.plant || '?') +
+    const sub = '生命 ' + blindVal(c.hp || '?') + ' · 场上 ' + (c.plant || '?') +
       '（防' + (c.fang === undefined ? '?' : c.fang) + '）' +
-      ' · 现有种子 ' + (c.seeds === undefined ? '?' : c.seeds);
+      ' · 现有种子 ' + blindVal(c.seeds === undefined ? '?' : c.seeds);
     h += '<div class="tcard burst" data-idx="' + c.idx + '">' +
       '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
       '<div class="t-sub">' + sub + '</div>' +
@@ -2142,8 +2187,8 @@ function renderRevive(ev) {
     h += '<div class="qsub" style="margin-top:10px">(2) 复活一个已死亡的人：</div>' +
       '<div class="targets">';
     cands.forEach(c => {
-      const sub = '恢复 ' + (c.hp || '?') + ' 条命 · 取回 ' +
-        (c.seeds === undefined ? '?' : c.seeds) + ' 颗种子 · 死于第 ' +
+      const sub = '恢复 ' + blindVal(c.hp || '?') + ' 条命 · 取回 ' +
+        blindVal(c.seeds === undefined ? '?' : c.seeds) + ' 颗种子 · 死于第 ' +
         (c.died_round === undefined ? '?' : c.died_round) + ' 回合';
       h += '<div class="tcard burst" data-idx="' + c.idx + '">' +
         '<div class="t-name">' + esc(c.name_tag || c.name) + '</div>' +
@@ -2206,7 +2251,7 @@ function renderSplash(ev) {
 
 function renderWaterHp(ev) {
   setDeck('<div class="qtip">用 1 个水滴抵掉【' + ev.plant + '】的半条命代价吗？</div>' +
-    '<div class="qsub">现有水滴 ' + ev.own.water + ' · 生命 ' + ev.own.hp +
+    '<div class="qsub">现有水滴 ' + ev.own.water + ' · 生命 ' + blindVal(ev.own.hp) +
     '。抵掉的话，出牌时先扣的那半条命会退还。</div>' +
     '<div class="row"><button class="btn primary" data-v="1">用水滴抵</button>' +
     '<button class="btn" data-v="0">照扣生命</button></div>');
@@ -2299,8 +2344,8 @@ function mySummaryHtml() {
   if (me.mult) extra += ' · 倍耗 ' + me.mult;
   return '<div class="mysum">' +
     '<div class="ms-row"><span class="ms-k">我的植物</span>' + plant + '</div>' +
-    '<div class="ms-row"><span class="ms-k">生命</span><b>' + (me.hp_text || me.hp) +
-    '</b> · 种子 <b>' + me.seeds + '</b>' + extra + '</div>' +
+    '<div class="ms-row"><span class="ms-k">生命</span><b>' + blindVal(me.hp_text || me.hp) +
+    '</b> · 种子 <b>' + blindVal(me.seeds) + '</b>' + extra + '</div>' +
     '</div>';
 }
 
@@ -2513,7 +2558,7 @@ function renderCutHelp(ev) {
     '<div class="grid">';
   cands.forEach(c => {
     h += '<button class="tcard" data-v="' + c.idx + '" data-on="0">' +
-      '<b>' + esc(c.name_tag || c.name) + '</b><span>生命' + c.hp + '｜' + esc(c.plant) +
+      '<b>' + esc(c.name_tag || c.name) + '</b><span>生命' + blindVal(c.hp) + '｜' + esc(c.plant) +
       '(防' + c.fang + ')</span></button>';
   });
   h += '</div><div class="row" style="margin-top:10px">' +
@@ -2579,7 +2624,7 @@ function renderAbsorb(ev) {
     cands.forEach(c => {
       h += '<button class="tcard" data-v="' + c.idx + '">' +
         '<b>' + esc(c.name_tag || c.name) + teamBadge(c.idx) + '</b>' +
-        '<span>生命' + c.hp + '｜' + esc(c.plant) + '(防' + c.fang + ')</span></button>';
+        '<span>生命' + blindVal(c.hp) + '｜' + esc(c.plant) + '(防' + c.fang + ')</span></button>';
     });
     h += '</div><div class="row" style="margin-top:10px">' +
       '<button class="btn primary" id="absorb-ok">确定</button>' +
@@ -2625,7 +2670,7 @@ function renderAbsorb(ev) {
       '<div class="grid">' +
       arr.map(c => '<button class="tcard" data-v="' + c.idx + '">' +
         '<b>' + esc(c.name_tag || c.name) + teamBadge(c.idx) + '</b>' +
-        '<span>生命' + c.hp + '｜' + esc(c.plant) + '(防' + c.fang + ')</span></button>').join('') +
+        '<span>生命' + blindVal(c.hp) + '｜' + esc(c.plant) + '(防' + c.fang + ')</span></button>').join('') +
       '</div></div>';
   });
   h += '<div class="row" style="margin-top:10px">' +

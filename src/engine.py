@@ -2306,6 +2306,21 @@ class Game:
         rate = 2 * n if n > 0 else 1
         return spec.cost_seed * rate + fishy
 
+    def plant_pay_state(self, p, spec):
+        """这株植物对 p 的实付代价与两项“付不起”判定。
+
+        返回 (cost, broke, die)：
+          cost  —— 当前实付种子数（含倍耗/鱼腥味；走 cost_of）
+          broke —— 种子不够
+          die   —— 生命不够（出牌即致死）
+        ★ 唯一判据：phase_choose 用它决定是否变“空”，
+          _q_plant 也用同一份结果给选牌界面标 affordable（出不起只灰显），
+          两处不许各算一套、否则灰显会和实际扣费/变空漂移。"""
+        cost = self.cost_of(spec, p)
+        broke = p.seeds < cost
+        die = spec.cost_hp > 0 and p.hp - spec.cost_hp <= 0
+        return cost, broke, die
+
     def phase_choose(self):
         """出牌阶段：全员【同时】暗选 → 收齐后公示 → 校验代价 → 支付/变空"""
         # 【v0.15】出局只意味着"这一轮没他的操作"，【不代表掉线】：
@@ -2325,9 +2340,7 @@ class Game:
             if spec is not None:
                 # 【v0.25】代价不再只看卡面的 cost_seed，而是走 [消耗] 公式
                 #   （倍耗/鱼腥味会改数）。所拥有种数 < 最低消耗 → 变"空"且不耗种。
-                cost = self.cost_of(spec, p)
-                broke = p.seeds < cost
-                die = spec.cost_hp > 0 and p.hp - spec.cost_hp <= 0
+                cost, broke, die = self.plant_pay_state(p, spec)
                 if broke or die:
                     why = ("种子不够（需 %d，现有 %d）" % (cost, p.seeds) if broke
                            else "生命不够（耗 %d 半命会致死）" % spec.cost_hp)
@@ -7716,10 +7729,19 @@ class Game:
         return spec is not EMPTY and not spec.must_release
 
     def _q_plant(self, p):
+        # 【1.1】affordable 与 phase_choose 共用 plant_pay_state()：
+        #   只供前端给出不起的植物画灰，前端不自行比较 cost_seed 与 seeds
+        #   （否则倍耗/鱼腥味/耗命致死这些加成会让灰显与真实结果对不上）。
+        catalog = []
+        for n in self.playable:
+            spec = PLANTS[n]
+            _, broke, die = self.plant_pay_state(p, spec)
+            catalog.append({"name": n, "line": spec.line(),
+                            "affordable": not (broke or die)})
         return Question(
             "plant", p, self,
             own={"hp": p.hp_text(), "seeds": p.seeds},
-            catalog=[{"name": n, "line": PLANTS[n].line()} for n in self.playable],
+            catalog=catalog,
             validate=lambda v: isinstance(v, str) and v in self.playable)
 
     def _q_release(self, p):
