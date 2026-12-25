@@ -24,7 +24,8 @@
 | `src/update.rs` | 桌面壳自动更新：按所选更新源（Gitee / GitHub）查 Release 的 `desktop.json`、下载/校验只含 exe 的壳更新包（SHA-256 + 单文件结构）、重启时由隐藏 PowerShell 脚本覆盖并重启；以及调用 Python 更新器完成游戏本体检查/更新 |
 | `src/tabs.html` | 顶部标签栏（38px）：`#tabs` 横向滚动、`#wbtns` 三个窗口按钮（图标同 git-graph-writer，最大化后切「还原」双框）、空白处拖动/双击最大化；**无内联 script** |
 | `src/home.html` | 首页（四张入口卡片 + 每张卡下的实例列表/状态/管理按钮），**一段 `<script>` 都没有**，原因见下 |
-| `src/shell.js` | `with_initialization_script` 注入脚本：标签栏画标签 / 首页按状态渲染实例列表并派发按钮命令 / 业务页只打 `__PVP_SHELL__` |
+| `src/doc.html` | 站内文档页（无内联脚本）：顶部文档标签 + Markdown 阅读区；内容由 Rust 现读本地 `docs/*.md` 注入，指南配图转 data URI，离线可看 |
+| `src/shell.js` | `with_initialization_script` 注入脚本：标签栏画标签 / 首页按状态渲染实例列表并派发按钮命令 / 文档页接 NativeBridge / 业务页只打 `__PVP_SHELL__` |
 | `src/icon_rgba.bin`、`icon.ico` | 窗口/任务栏图标、exe 资源图标（`make_icon.py` 生成） |
 | `build.rs` | 把 icon.ico 与产品名写进 exe 资源 |
 
@@ -151,6 +152,6 @@
   打包/补传命令：`python tools/make_release.py --desktop-only`（加 `--publish --gitee` 上传到已有同版本 Release，
   同时上传 `desktop.json` 更新清单、完整桌面版 zip、壳更新包；壳 exe 内容索引/分片只上传 GitHub，不上传 Gitee）
 - 2026-12-19 对齐安卓壳：顶部固定「首页」标签 + 右上角 ⚙（窗口按钮仍固定最右）；设置弹层覆盖内容区不切标签；三套皮肤复用主库 `shell-ui/theme.css`（默认植物绿 / 蓝灰 / Obsidian 紫灰，保存到 `.cache/desktop-skin.txt`）；首页改为与安卓同结构的四张服务卡。
-- 壳前端共用资源：主库 `shell-ui/`（`theme.css` 已被两端引用；`docs.js` 已用于安卓站内文档，桌面文档面板待接入）。
+- 壳前端共用资源：主库 `shell-ui/`（`theme.css` 和 `docs.js` 两端共用；桌面文档页已接入，读本地 `docs/`，不再跳系统浏览器）。
 - 验收方式：可设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`，用 CDP 直接点页面/截图
   （注意现在会有多个 page target：`tabs`、首页、各业务页，按 `title` / `url` 区分）

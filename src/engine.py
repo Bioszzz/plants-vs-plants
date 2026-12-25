@@ -1199,8 +1199,9 @@ class Game:
         #     "act":    真正出手几株（默认 1；「牛头无敌」= 2）
         #     "done":   已兑现的玩家编号集合（每个结算阶段只兑现一次）
         #   }
-        #   ★★ 与 absorb_plans 的区别：勾取【不是独立阶段】—— 它在每个结算阶段
-        #     开始时兑现一次（_hook_pass(stage)），因为"被勾的植物必须也能结算"。
+        #   ★★ 与 absorb_plans 的区别：勾取【不单独设一个"每步开头"的钩子】——
+        #     三分法三个固定兑现点：毁灭前 / 废除消除前 / 废除消除后的独立勾取阶段
+        #     （见 _hook_bucket 与 phase_settle）。
         self.hook_plans = {}
         # 【v0.38】电系「闪电链」声明表：(玩家编号, 第几发) -> 选中的那一侧 Player。
         #   照 v0.27 splash_plans 的老规矩：键里带"第几发"（连击每一发的两侧可能不同）。
@@ -2764,11 +2765,10 @@ class Game:
         """【v0.83.5】抵命落地：花 1 个水滴，把【出牌时】扣掉的 cost_hp 半条命退回。
 
         ★★ 为什么必须能"当场退"：退血原本只写在【治疗】那一步，而 [勾取] 的
-          兑现是"这一株第一次做事的那一步"（`_hook_pass` 里按
-          `_first_action_stage` 过滤）——没释放的喷菇第一次做事是普通攻击，
-          比治疗晚。治疗时它还不是 `_acting_set()` 的人，等到兑现才拿到答案，
-          这时治疗早跑过去了 → 抵了命却一分血不退（A/B 实测完全相同）。
-          所以凑成这个共用入口：【治疗】那一步调它，`_hook_pass` 里也调它。
+          兑现（三分法）在【独立勾取阶段】就处理"没释放、被勾走"的株；它的
+          原主那一问答案记在 water_hp_plans，如果只等治疗段读，可能因为当时
+          还不算 _acting_set() 而漏退（A/B 实测完全相同）。所以凑成这个共用入口：
+          【治疗】那一步调它，`_hook_pass` 里也调它。
         返回是否真退（判据同治疗段：不是喷菇/大喷菇、没有 cost_hp、
         没水滴 → 不退）。
         """
@@ -4281,7 +4281,8 @@ class Game:
         return out
 
     # ==================================================================
-    # 【v0.57】[勾取]（103 牛角菱）—— 不是独立阶段，而是"每个阶段之前兑一次"
+    # 【v0.57】[勾取]（103 牛角菱）—— 三分法三个固定兑现点
+    #   （毁灭前 / 废除消除前 / 废除消除后的独立勾取阶段）
     # ==================================================================
     def _hook_candidates(self, p):
         """[勾取] 的候选：场上【同名 ≥ hook_same 株】的植物（不含自己场上的）。
@@ -4680,51 +4681,44 @@ class Game:
         self.say("  ◇ 充能按%s的方案重做 → %d 颗（退回去再按新数扣）"
                  % (why, spent))
 
-    def _first_action_stage(self, f):
-        """这株植物【最早在哪一步真的做事】—— 只给 _hook_pass 用。
+    def _hook_bucket(self, f):
+        """[勾取] 三分法：这株被勾后在哪一个勾取结算点兑现。
 
-        ★★【v0.72】为什么不能再拿 `_stage_of` 当判据：
-          `_stage_of` 回答的是"它的【主】步骤是哪一步"（[反馈湮灭]要按主步骤
-          分步，所以那边不能动）。可一株植物常常在好几步里都做事 ——
-          闪电草第 8 步【防御收益】发[超防]、第 12 步才攻击；`_stage_of`
-          只看得到后面的攻击步 → [勾取] 拖到第 12 步才兑现，而第 8 步的
-          超防已经记在原主账上了（用户 2026-10-27："为什么真人2 3 会获得超防"）。
-        ★★ 判据顺序 = `phase_settle` 的步序，取【最早】那一个；两边必须一起改。
+        ★ 只分三档，不再逐株找"最早动作步"：
+          1. "destroy" —— 会在【毁灭】做事的株（黑洞大王花）→ 毁灭之前；
+          2. "cut"     —— 会在【废除/消除】批次做事的株（刀叶类 + 玉米/火龙果点名废除）
+                          → 废除/消除之前；
+          3. "rest"    —— 其余所有株 → 废除/消除之后那个独立勾取阶段，
+                          排在【聚电】和一切攻击之前。
+
+        ★ 为什么不再用 `_first_action_stage`：那个逐株映射漏一个字段，
+          防御减益就会拖到攻击后甚至结算末尾；三分法只认"有没有在最早两批做事"，
+          也不依赖 0/1 之间以后可能新增的层。
         """
         s = f.spec
         if getattr(s, "destroy_all", False):
             return "destroy"
-        if getattr(s, "knife", False):
+        if getattr(s, "knife", False) or getattr(s, "named_void", ()):
             return "cut"
-        if getattr(s, "revive_one", False):
-            return "revive"
-        if getattr(s, "heal", 0) > 0:
-            return "heal"
-        if getattr(s, "link_friend", False):
-            return "friend"
-        if getattr(s, "absorb_targets", ()) or getattr(s, "hook_same", 0):
-            return "absorb"
-        if getattr(s, "water_gain", 0):
-            return "assist"
-        if getattr(s, "super_def", 0) or getattr(s, "immune_turns", 0):
-            return "defense"
-        if getattr(s, "mass_def_down", 0):
-            return "massdef"
-        if getattr(s, "fire_gain", 0):
-            return "fire"
-        if getattr(s, "mult_gain", 0) or getattr(s, "fishy_gain", 0):
-            return "layer"
-        if s.attack.is_devour:
-            return "devour"
-        if is_reward_class(s) or getattr(s, "seed_gain", 0):
-            return "reward"
-        if s.attack.attr != ATTR_NONE:
-            return "attack"
-        if getattr(s, "charge_tag", False):
-            return "burst"
-        if getattr(s, "nearest_target", False):
-            return "cat"
-        return None
+        return "rest"
+
+    def _hook_pending(self, stage=None):
+        """还有哪些被勾株会在 stage 这个勾取点兑现（只给播报标题用）。"""
+        out = []
+        for hooker, plan in self.hook_plans.items():
+            if not hooker.alive or hooker.field is None:
+                continue
+            for f in plan["fields"]:
+                owner = f.player
+                if owner.idx in plan["done"]:
+                    continue
+                if not owner.alive or owner.field is not f \
+                        or f.cut_gone or getattr(f, "absorbed", False):
+                    continue
+                if stage is not None and self._hook_bucket(f) != stage:
+                    continue
+                out.append((hooker, f))
+        return out
 
     def _holder(self, p):
         """这株植物产出的收益该记在【谁】账上 = 它现在的支配者。
@@ -4796,22 +4790,26 @@ class Game:
         return None
 
     def _hook_pass(self, stage=None):
-        """[勾取] 兑现 —— 【每个结算阶段开始时】调一次（用户 2026-10-21 的口径）。
+        """[勾取] 兑现 —— 【三分法】的三个固定结算点各调一次。
 
-        ★★ 为什么不能只兑一次：被勾的植物【必须也能结算】（用户原话）。
-          若像 57 的"勾走"那样在结算开头一次性把目标打成[空]，它就没有
-          结算机会了 —— 那正是上一版的错。
-        ★★ 为什么"提前已经选定了目标"就够了：勾谁在博弈阶段就定了，
-          所以这里不问任何问题，只在"轮到它那一步【之前】"把支配权转过去
-          （= 插在它那一步之前、上一步之后）。
-        做的事：
+        ★★ 三个点（拓扑固定，线序见 phase_settle）：
+          1. "destroy"：毁灭之前 —— 被勾的黑洞等先转支配权；
+          2. "cut"    ：废除/消除之前 —— 被勾的刀叶/点名废除株先转支配权；
+          3. "rest"   ：废除/消除之后的【独立勾取阶段】—— 其余全部株一次收完，
+                        必须早于【聚电】和一切攻击。
+        ★★ 为什么不再逐株等 `_first_action_stage`：那会把"防御减益（成[空]/0防）"
+          一起拖到该株自己的动作步，普通攻击株要拖到【普通攻击】、无动作株
+          要拖到结算末尾（核桃的弱血/玉米的点名废除还直接漏判）。
+        ★ stage=None 只作全局兜底（正常三个点已经收完）。
+        做的事（每个点相同）：
           · 前 act 株：记 hooked_by = 勾取者，照常结算；它触发的[反馈湮灭]
-            返种也算勾取者的；
+            返种也算勾取者的；防御减益在本点当场落地；
           · 其余：成[空] —— 「勾到 2 株只能出手 1 株」就是这一句。
-        ★ stage=None = 兜底：把还没兑的一律收掉。
         """
         if not self.hook_plans:
             return
+        if stage == "rest" and self._hook_pending("rest"):
+            self.say("—— 勾取（独立阶段：废除/消除之后、聚电与其他结算之前）——")
         for hooker, plan in list(self.hook_plans.items()):
             if not hooker.alive or hooker.field is None:
                 continue
@@ -4828,9 +4826,8 @@ class Game:
                         or f.cut_gone or getattr(f, "absorbed", False):
                     plan["done"].add(owner.idx)
                     continue
-                # ★【v0.72】按【最早做事的那一步】兑现，不再按"主步骤"——
-                #   否则闪电草的超防（第 8 步）会先记到原主头上，勾取到第 12 步才来。
-                if stage is not None and self._first_action_stage(f) != stage:
+                # ★【三分法】每株只属于一个勾取结算点（destroy / cut / rest）。
+                if stage is not None and self._hook_bucket(f) != stage:
                     continue
                 plan["done"].add(owner.idx)
                 if i < plan["act"]:
@@ -4885,10 +4882,8 @@ class Game:
                                         owner.hp_text()))
                     f.hooked_by = hooker
                     # ★★【v0.83.5】抵命（原主自己答的那一问）在这里补退：
-                    #   退血原本只在②【治疗】做，而这一株是"没释放、被勾走"，
-                    #   它第一次做事通常是普通攻击（_first_action_stage），
-                    #   兑现比治疗晚 → 治疗时它还不在 _acting_set() 里，
-                    #   答案记在 water_hp_plans 却没人读（A/B 实测完全相同）。
+                    #   三分法下独立勾取阶段在【治疗】之前，但"没释放、被勾走"的株
+                    #   仍可能还没进 _acting_set()；答案记在 water_hp_plans 就在这里读。
                     #   pop 一下顺手防重复：已释放又同时被勾的株，治疗段已退过。
                     if self.water_hp_plans.pop(owner, None):
                         self._water_hp_refund(owner)
@@ -6343,13 +6338,14 @@ class Game:
         #   用户 2026-11-25 说这两株"对刀类有威胁" —— 先废刀叶，它就切不动了。
         self._named_void_phase()
         self._cut_resolve_phase()
+        # ⓪-c【三分法·第三个勾取点】废除/消除之后的独立勾取阶段：
+        #   所有其余被勾株在这里一次收完，必须早于【聚电】和后续一切结算。
+        self._hook_pass("rest")
         # ①【v0.51】161 生命之花：加血 / 复活【二选一】—— ★ 必须在治疗之前，
         #   而且它的加血不走治疗（治疗是无条件加血，两个都做就超模了）。
-        self._hook_pass("revive")
         self._feedback_pass("revive")   # 【v0.58】反馈先于这一步自己的效果判
         self._revive_phase()
         # ②【v0.4】治疗
-        self._hook_pass("heal")
         self._feedback_pass("heal")   # 【v0.58】反馈先于这一步自己的效果判
         # 【2026-10-25】"用 1 水滴抵掉喷菇那半条命"也落在【加血】这一步：
         #   声明期只回答"要不要"（见 phase_bluff ①b），退血与扣水滴在这里做。
@@ -6394,7 +6390,6 @@ class Game:
         # ③【v0.45】队友连接落地（107 番茄）—— ★ 紧跟刀类之后：
         #   猪笼草"还生不生效"要看刀类有没有把它切成[空]（用户 2026-10-15 选 A）。
         #   ★ 中间隔了 ①/② 不影响这条判据 —— 复活与加血都不会让被切的植物回来。
-        self._hook_pass("friend")
         self._feedback_pass("friend")   # 【v0.58】反馈先于这一步自己的效果判
         self._friend_resolve_phase()
         # ④【v0.38】电系：勾人 → [反馈湮灭]（顺序是规则的一部分，别调换）。
@@ -6402,14 +6397,13 @@ class Game:
         #   ★ 落点 = 刀叶之后、【一切攻击之前】：
         #     · 被勾者成[空]要赶在攻击判定之前生效；
         #     · 湮灭把触发者成[空]、并返种给支配者，也要赶在攻击前。
-        self._hook_pass("absorb")
         self._feedback_pass("absorb")   # 【v0.58】反馈先于这一步自己的效果判
         self._absorb_resolve_phase()
         # ⑦~⑩【2026-10-25】施加类四步 —— 必须排在【一切攻击】之前。
         #   ★ 用户："有防御收益的结算，当然一定要放在攻击结算之前，结果你放在
         #     [噬魂]后面。" 噬魂 / 有收益批 也是攻击，所以这三步要更早；
         #     附加层（倍耗 / 鱼腥味）降级为"下回合才入账"，本回合没人读它。
-        #   ★ 每一步开头照例先兑 [勾取] 与 [反馈湮灭]（它们对任何一步都成立）。
+        #   ★ 勾取已在【独立勾取阶段】收完，这里只留各步自己的 [反馈湮灭]。
         # 【v0.74】新增 "massdef"（群体减防，163 火西瓜）——
         #   ★ 位置：防御收益【之后】、火种 / 噬魂 / 一切攻击【之前】。
         #     它改的是"有效防御"，而噬魂的门槛和普攻的削防都读这个数，晚一步全错。
@@ -6417,7 +6411,6 @@ class Game:
         #   ★ 位置：辅助防【之后】、一切攻击【之前】。辅助防之后是为了让番茄那 +9
         #     已经落地（已结算不回滚）；攻击之前是硬约束（瓜分按队友分池）。
         for _stage in ("assist", "unlink", "defense", "massdef", "fire", "layer"):
-            self._hook_pass(_stage)
             self._feedback_pass(_stage)
             self._apply_effects_phase(_stage)
         # ⑤【v0.21】噬魂：吞噬【先于】普通攻击结算 ——
@@ -6426,7 +6419,6 @@ class Game:
         #       ① 种子池只有一份，先吞者按"当时剩余"算，后吞的只能吃剩饭；
         #       ② 目标一旦被普通攻击登记了致死伤害，后面所有吞噬就全都落空。
         #     ⚠️ 别把它并进下面的 ⑦ 里 —— 顺序本身就是规则的一部分。
-        self._hook_pass("devour")
         self._feedback_pass("devour")   # 【v0.58】反馈先于这一步自己的效果判
         devourers = [p for p in self.plans if p.field.spec.attack.is_devour]
         if devourers:
@@ -6449,7 +6441,6 @@ class Game:
         #     ⚠️ 别并进 ⑦：那一步是按座位顺序走的，没有优先级可言；
         #        单独一批才谈得上"排在噬魂之后"。
         #     ⚠️ ⑦ 也必须把这一批排除掉，否则同一株会被结算两遍。
-        self._hook_pass("reward")
         self._feedback_pass("reward")   # 【v0.58】反馈先于这一步自己的效果判
         reward = [p for p in self.plans if is_reward_class(p.field.spec)
                   and not p.field.spec.attack.is_devour]
@@ -6481,7 +6472,6 @@ class Game:
         #     （用户 2026-09-22 明确选的口径）。
         #     v0.9~v0.27 这里写的是"不再过滤 alive —— 开火那一刻大家都还活着"，
         #     那条已被本版推翻，别再照旧注释改回来。
-        self._hook_pass("attack")
         self._feedback_pass("attack")   # 【v0.58】反馈先于这一步自己的效果判
         normal = [p for p in self.plans
                   if not p.field.spec.attack.is_devour
@@ -6532,7 +6522,6 @@ class Game:
                 self._fire_burst(p)
         # ⑨【v0.16】人参果爆发：段标记累积≥3 → 本回合场上该段植物全体吃穿透伤害。
         #     与火种爆发一样排在正常攻击之后。
-        self._hook_pass("burst")
         self._feedback_pass("burst")   # 【v0.58】反馈先于这一步自己的效果判
         self._tag_burst()
         # ⑩【v0.39】猫尾草。★★ 这里是【环相关机制】该来排队的位置 ——
@@ -6542,12 +6531,8 @@ class Game:
         #   【v0.39】猫尾草就挂在这里 —— 用户 2026-10-04："猫尾草应该最后攻击
         #   （你最好也排个顺序）" + "所有攻击（含火种/段爆发）之后"。
         #   理由：它要打的"离自己最近的活人"随环实时变化，必须等全场打完再定。
-        self._hook_pass("cat")
         self._feedback_pass("cat")   # 【v0.58】反馈先于这一步自己的效果判
         self._resolve_cat_tail()
-        # 【v0.57】[勾取] 兜底：到这一步还没兑现的（比如它那一步根本没跑到），
-        #   一律在这里收掉 —— 不让"被勾"的植物留到下一回合。
-        self._hook_pass(None)
         #   （溅射仍在 v0.28 被【暂时隐藏】，见 plants_data 里 SPLASH_* 的注释。）
         # ⑪【v0.54】[免疫] —— 结算的【最后一步】（原稿 p44「结束回合」那一行）。
         #   ★ 必须排在这：它清的是"下回合才要用"的负面层，本回合的钱早在出牌时

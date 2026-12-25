@@ -52,9 +52,29 @@ const SHELL_VERSION: &str = env!("CARGO_PKG_VERSION");
 const HOME_HTML: &str = include_str!("home.html");
 const TABS_HTML: &str = include_str!("tabs.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
+const DOC_HTML: &str = include_str!("doc.html");
 const SHELL_JS: &str = include_str!("shell.js");
 const THEME_CSS: &str = include_str!("../../shell-ui/theme.css");
-const GUIDE_URL: &str = "https://gitee.com/Bioszzz/plants-vs-plants/blob/master/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md";
+const DOCS_JS: &str = include_str!("../../shell-ui/docs.js");
+
+/// 站内文档页可切的文档（与安卓 POC 保持一致；顺序即顶部标签顺序）
+const DOC_META: &[(&str, &str, &str)] = &[
+    ("guide", "使用说明", "docs/使用说明.md"),
+    ("declare", "声明顺序（现有）", "docs/声明顺序（现有）.md"),
+    ("settle", "结算顺序（现有）", "docs/结算顺序（现有）.md"),
+    ("rules", "规则（现有）", "docs/规则（现有）.md"),
+    ("glossary", "名词表", "docs/名词表.md"),
+    ("optional", "可选规则集", "docs/可选规则集.md"),
+    ("codex", "植物图鉴（现有）", "docs/植物图鉴（现有）.md"),
+    ("transcript", "AI转写全文", "docs/AI转写全文.md"),
+];
+
+fn doc_title_by_id(id: &str) -> Option<&'static str> {
+    DOC_META
+        .iter()
+        .find(|(did, _, _)| *did == id)
+        .map(|(_, title, _)| *title)
+}
 
 const BG_COLOR: (u8, u8, u8, u8) = (18, 24, 21, 255);
 const TABBAR_H: f64 = 38.0;
@@ -152,6 +172,7 @@ enum TabKind {
     Home,
     Entry(Entry),
     Seat,
+    Doc,
 }
 
 struct Tab {
@@ -400,6 +421,90 @@ fn settings_html(root: &Path, skin: &str, zoom_pct: u32, zoom_min: u32, zoom_max
         .replace("{{ROOT_PATH}}", &root.display().to_string())
         .replace("{{GAME_VER}}", &ver)
         .replace("{{SHELL_VER}}", SHELL_VERSION)
+}
+
+fn doc_page_html(skin: &str) -> String {
+    DOC_HTML
+        .replace("{{THEME_CSS}}", THEME_CSS)
+        .replace("{{SKIN}}", skin)
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 文档里的指南配图本来用浏览器相对路径（../web/guide/*.webp）；内置页是字符串页面，
+/// 没有相对目录可读，所以打开文档页时把图读成 data URI，离线也能显示。
+fn embed_doc_images(root: &Path, raw: &str) -> String {
+    let mut out = raw.to_string();
+    for name in ["home", "client", "host", "lab", "codex"] {
+        let rel = format!("../web/guide/{}.webp", name);
+        if !out.contains(&rel) {
+            continue;
+        }
+        let p = root.join("web").join("guide").join(format!("{}.webp", name));
+        if let Ok(bytes) = std::fs::read(&p) {
+            let uri = format!("data:image/webp;base64,{}", base64_encode(&bytes));
+            out = out.replace(&rel, &uri);
+        }
+    }
+    out
+}
+
+/// 每次打开文档页时从本地 docs/ 现读，不编进 exe：游戏本体更新文档后不用重编壳。
+fn docs_json(root: &Path) -> String {
+    let mut docs: Vec<serde_json::Value> = Vec::new();
+    for (id, title, rel) in DOC_META {
+        let Ok(raw) = std::fs::read_to_string(root.join(rel)) else {
+            continue;
+        };
+        let content = embed_doc_images(root, &raw);
+        docs.push(serde_json::json!({
+            "id": id,
+            "title": title,
+            "content": content,
+        }));
+    }
+    if docs.is_empty() {
+        docs.push(serde_json::json!({
+            "id": "guide",
+            "title": "使用说明",
+            "content": "# 使用说明\n\n没有找到 `docs/` 下的文档，请确认游戏目录完整。",
+        }));
+    }
+    serde_json::Value::Array(docs).to_string()
+}
+
+fn doc_init_script(root: &Path, skin: &str, active_id: &str) -> String {
+    format!(
+        "window.__PVP_DOC__ = true;\n{}{}\nvar DOCS = {};\nvar activeId = {};\n{}",
+        init_theme_js(skin),
+        SHELL_JS,
+        docs_json(root),
+        json_string(active_id),
+        DOCS_JS
+    )
 }
 
 fn init_theme_js(skin: &str) -> String {
@@ -1913,6 +2018,28 @@ impl App {
         Some(wv)
     }
 
+    fn new_doc_webview(&self, tab: u32, active_id: &str) -> Option<WebView> {
+        let proxy = self.proxy.clone();
+        let wv = WebViewBuilder::new()
+            .with_html(doc_page_html(&self.skin))
+            .with_bounds(self.content_bounds())
+            .with_background_color(BG_COLOR)
+            .with_hotkeys_zoom(true)
+            .with_devtools(cfg!(debug_assertions))
+            .with_initialization_script(doc_init_script(&self.root, &self.skin, active_id))
+            .with_ipc_handler(move |req: wry::http::Request<String>| {
+                let msg = req.body().trim().to_string();
+                let _ = proxy.send_event(UserEvent::Ipc {
+                    tab: Some(tab),
+                    msg,
+                });
+            })
+            .build(self.window.as_ref())
+            .ok()?;
+        let _ = wv.set_bounds(self.content_bounds());
+        Some(wv)
+    }
+
     fn add_tab(&mut self, title: String, kind: TabKind, owner_key: String, seat_idx: i32, seq: u32, port: u16) -> Option<u32> {
         let id = self.next_tab;
         let url = format!("http://127.0.0.1:{port}/");
@@ -1942,6 +2069,7 @@ impl App {
                 .position(|t| t.kind == TabKind::Entry(e) && t.seq > seq)
                 .unwrap_or(self.tabs.len()),
             TabKind::Home => self.tabs.len(),
+            TabKind::Doc => self.tabs.len(),
         };
         self.tabs.insert(pos, tab);
         Some(id)
@@ -1963,16 +2091,36 @@ impl App {
         })
     }
 
-    /// 业务页里的「使用说明」：交给系统默认浏览器打开。
-    fn open_guide(&self) {
-        #[cfg(windows)]
-        {
-            // rundll32 直接走宽字符参数，避免 cmd start 把 URL 里的 %XX 当环境变量展开
-            let _ = Command::new("rundll32.exe")
-                .args(["url.dll,FileProtocolHandler", GUIDE_URL])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+    /// 站内文档页（单例标签）：读本地 docs/ 渲染，不跳系统浏览器，离线可看。
+    /// 已打开时复用现有标签，并切回「使用说明」。
+    fn open_guide(&mut self) {
+        if let Some(id) = self.tabs.iter().find(|t| t.kind == TabKind::Doc).map(|t| t.id) {
+            self.activate(id);
+            if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+                let _ = t.webview.evaluate_script(
+                    "try{window.__showDoc&&window.__showDoc('guide')}catch(e){}",
+                );
+            }
+            return;
         }
+        let id = self.next_tab;
+        let Some(wv) = self.new_doc_webview(id, "guide") else {
+            self.log("open_doc_failed");
+            return;
+        };
+        self.next_tab += 1;
+        let _ = wv.set_visible(false);
+        self.tabs.push(Tab {
+            id,
+            title: "使用说明".to_string(),
+            kind: TabKind::Doc,
+            owner_key: String::new(),
+            seat_idx: -1,
+            seq: 0,
+            webview: wv,
+        });
+        self.log("open_doc guide");
+        self.activate(id);
     }
 
     /// 点首页入口：客户端 / 控制台 / 试玩台每次新开独立实例；植物图鉴是单实例入口。
@@ -2653,6 +2801,26 @@ fn main() -> wry::Result<()> {
                         } else if msg == "doc:guide" {
                             // 业务页顶栏的「使用说明」
                             app.open_guide();
+                        } else if let Some(did) = msg.strip_prefix("doc:select:") {
+                            // 文档页顶部切文档：标签标题 / 窗口标题跟着当前文档走
+                            if let Some(title) = doc_title_by_id(did).map(str::to_string) {
+                                let mut changed = false;
+                                if let Some(t) = app
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|t| t.id == tid && t.kind == TabKind::Doc)
+                                {
+                                    t.title = title.clone();
+                                    changed = true;
+                                }
+                                if changed {
+                                    if app.active == tid {
+                                        app.window.set_title(&format!("植物斗争 · {}", title));
+                                    }
+                                    app.log(&format!("doc_select {}", did));
+                                    app.render_tabs();
+                                }
+                            }
                         } else if msg == "seats:reopen" {
                             // 试玩台页面的「重新打开座位页」
                             let key = app

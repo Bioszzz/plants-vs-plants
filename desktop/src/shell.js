@@ -4,9 +4,10 @@
 // ★★ 但初始化脚本是在**文档创建时**跑的，那一刻 DOM 还没解析出来（getElementById 全是 null）。
 //   凡是依赖 DOM 的绑定都必须等 DOMContentLoaded —— 第一版标签栏就栽在这，点标签毫无反应的根因。
 //
-// 三种角色，用壳传进来的标记区分：
+// 四种角色，用壳传进来的标记区分：
 //   __PVP_TABS__  → 窗口顶部的标签栏（tabs.html）：画标签、拖动区、− □ ×
 //   __PVP_HOME__  → 入口首页（home.html）：四张卡片
+//   __PVP_DOC__   → 站内文档页（doc.html）：只接平台桥，渲染交给 shell-ui/docs.js
 //   其余 http(s) 页面 → 业务页，只打一个「我在壳里」的标记（web/lab.js 靠它不弹系统浏览器）
 (function () {
   function ipc(m) {
@@ -34,7 +35,7 @@
           document.documentElement.setAttribute('data-theme', window.__PVP_SKIN__);
         }
       } catch (e) {}
-      // 业务页里的「使用说明」外链统一交给壳在系统浏览器打开；
+      // 业务页里的「使用说明」外链统一交给壳打开内置文档页；
       // 普通浏览器打开时会直接跳转，不受这段影响。
       document.addEventListener('click', function (e) {
         var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -56,6 +57,8 @@
     injectHome();
   } else if (window.__PVP_SETTINGS__) {
     injectSettings();
+  } else if (window.__PVP_DOC__) {
+    injectDoc();
   }
 
   // ------------------------------------------------ 标签栏
@@ -612,6 +615,24 @@
           ipc('settings:' + a);
         });
       });
+    });
+  }
+
+  // ------------------------------------------------ 站内文档页
+  // 文档渲染在 shell-ui/docs.js（与安卓共用）；这里只接它调用 NativeBridge.docSelect 时回传的切换事件，
+  // 让壳把标签标题和窗口标题改成当前文档名。
+  function injectDoc() {
+    try {
+      window.NativeBridge = {
+        docSelect: function (id) { ipc('doc:select:' + id); }
+      };
+    } catch (e) {}
+    onReady(function () {
+      try {
+        if (window.__PVP_SKIN__) {
+          document.documentElement.setAttribute('data-theme', window.__PVP_SKIN__);
+        }
+      } catch (e) {}
     });
   }
 })();
