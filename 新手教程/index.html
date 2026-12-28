@@ -1,0 +1,2391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>植物斗争 · 电系道馆（2D 概念原型）</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:#10131c;
+    background-image:radial-gradient(circle at 50% 18%, #1e2740 0%, #10131c 68%);
+    color:#e9e4d4;
+    font-family:"SimSun","宋体","Zpix",monospace;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    min-height:100vh;padding:8px;overflow:hidden;
+    user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
+  }
+  #stage{display:flex;flex-direction:column;align-items:center;}
+  #frameWrap{position:relative;}
+  #frame{
+    position:relative;width:320px;height:240px;transform-origin:top left;
+    background:#0b0e16;overflow:hidden;
+    box-shadow:0 0 0 3px #2c3650,0 0 0 6px #0a0d14,0 16px 44px rgba(0,0,0,.65);
+    image-rendering:pixelated;
+  }
+  #game{display:block;width:320px;height:240px;image-rendering:pixelated;image-rendering:crisp-edges;}
+  #caption{margin-top:14px;text-align:center;font-family:"SimSun","宋体",monospace;line-height:1.6}
+  .c-title{display:block;font-size:14px;color:#ffe08a;letter-spacing:2px}
+  .c-tip{display:block;font-size:12px;color:#8f9bb5;margin-top:2px}
+
+  /* ===== 左上角小地图 ===== */
+  #minimap{
+    position:absolute;left:4px;top:4px;z-index:6;
+    background:rgba(14,20,36,.88);border:2px solid #3c4d78;border-radius:3px;
+    box-shadow:0 0 0 1px #080c16, inset 0 0 0 1px rgba(255,224,138,.12);
+    padding:2px 3px 3px;pointer-events:none;
+  }
+  #minimap .mm-title{
+    font-size:8px;line-height:10px;color:#ffd84d;letter-spacing:1px;text-align:center;
+    border-bottom:1px solid rgba(255,216,77,.25);padding-bottom:1px;margin-bottom:2px;
+  }
+  #mm-canvas{
+    display:block;width:60px;height:48px;background:#0b1322;
+    image-rendering:pixelated;image-rendering:crisp-edges;
+  }
+
+  /* ===== 任务面板（右上角） ===== */
+  #quests{
+    position:absolute;right:4px;top:4px;z-index:6;max-width:104px;
+    background:rgba(14,20,36,.86);border:2px solid #3c4d78;border-radius:3px;
+    box-shadow:0 0 0 1px #080c16, inset 0 0 0 1px rgba(255,224,138,.12);
+    padding:2px 4px 3px;font-size:8px;line-height:10px;color:#e9e3d0;
+    transition:opacity .45s;
+  }
+  #quests.hide{opacity:0;pointer-events:none}
+  #quests .q-title{
+    display:flex;align-items:center;justify-content:space-between;gap:4px;
+    color:#ffd84d;font-size:8px;letter-spacing:1px;margin-bottom:1px;
+    border-bottom:1px solid rgba(255,216,77,.25);padding-bottom:1px;
+    cursor:pointer;user-select:none;
+  }
+  #quests.collapsed .q-title{margin-bottom:0;border-bottom:none;padding-bottom:0}
+  #quests.collapsed #q-list{display:none}
+  #q-arrow{flex:0 0 auto;color:#ffe08a;font-size:7px}
+  #q-list{list-style:none}
+  #q-list li{display:flex;gap:2px;align-items:flex-start;margin:1px 0}
+  #q-list li .mark{flex:0 0 auto;color:#ffd84d;font-weight:bold}
+  #q-list li.done{color:#77839d}
+  #q-list li.done .mark{color:#6fbf7c}
+  #q-list li.done .txt{text-decoration:line-through}
+  #q-list li.now .txt{color:#fff6dc}
+
+  /* ===== 地点横幅 ===== */
+  #banner{
+    position:absolute;left:0;right:0;top:98px;text-align:center;pointer-events:none;
+    opacity:0;transition:opacity .35s;z-index:7;
+  }
+  #banner.show{opacity:1}
+  #banner .b-sub{font-size:9px;color:#ffe08a;letter-spacing:3px;text-shadow:1px 1px 0 #10131c,0 0 4px #10131c}
+  #banner .b-main{font-size:16px;color:#fff7df;letter-spacing:2px;text-shadow:2px 2px 0 #1f2a44,0 0 10px rgba(255,216,77,.35)}
+
+  /* ===== 对话框 ===== */
+  #dialog{
+    position:absolute;left:8px;right:8px;bottom:6px;z-index:10;
+    background:#faf6e8;color:#1d2333;
+    border:3px solid #1f2a44;border-radius:4px;
+    box-shadow:inset 0 0 0 2px #f2d98a,0 0 0 2px #0e1524,0 4px 0 rgba(0,0,0,.35);
+    padding:13px 12px 12px 12px;min-height:64px;
+    font-size:11px;line-height:16px;letter-spacing:.3px;
+    display:none;cursor:pointer;
+  }
+  #dialog.show{display:block}
+  #d-name{
+    position:absolute;top:-13px;left:10px;
+    background:#1f2a44;color:#ffe08a;border:2px solid #f2d98a;border-radius:3px;
+    font-size:10px;line-height:12px;padding:1px 7px 2px;white-space:nowrap;
+    box-shadow:0 1px 0 #0e1524;
+  }
+  #d-name:empty{display:none}
+  #d-skip{
+    position:absolute;top:-12px;right:8px;
+    background:#3a2a1a;color:#ffe08a;border:1px solid #c9a24d;border-radius:3px;
+    font-size:9px;line-height:11px;padding:1px 6px 2px;cursor:pointer;opacity:.88;
+  }
+  #d-skip:hover{background:#5a3d20;opacity:1}
+  #d-text{white-space:pre-wrap;min-height:32px}
+  #d-arrow{
+    position:absolute;right:8px;bottom:3px;font-size:9px;color:#c0392b;display:none;
+    animation:blink .65s steps(2,start) infinite;
+  }
+  @keyframes blink{50%{opacity:0}}
+
+  /* ===== 世界内名牌（DOM 文本，随画面缩放保持清晰） ===== */
+  #worldTag{
+    position:absolute;z-index:5;display:none;pointer-events:none;
+    transform:translate(-50%,-100%);
+    background:rgba(14,20,36,.94);border:1px solid var(--tag-accent,#ffd84d);
+    color:#fff7df;font-size:9px;line-height:12px;letter-spacing:.5px;
+    padding:1px 5px 2px;border-radius:2px;white-space:nowrap;
+    box-shadow:0 0 0 1px #080c16,0 2px 0 rgba(0,0,0,.28);
+  }
+  #worldTag.show{display:block}
+  #worldTag::after{
+    content:'';position:absolute;left:50%;bottom:-4px;margin-left:-3px;
+    width:0;height:0;border-left:3px solid transparent;border-right:3px solid transparent;
+    border-top:4px solid var(--tag-accent,#ffd84d);
+  }
+
+  /* ===== 交互提示 / 提示条 ===== */
+  #hint{
+    position:absolute;right:6px;bottom:8px;z-index:5;
+    background:rgba(14,20,36,.86);border:1px solid #ffd84d;color:#ffe08a;
+    font-size:9px;line-height:12px;padding:2px 5px;border-radius:2px;
+    white-space:nowrap;display:none;
+  }
+  #hint.show{display:block}
+  #toast{
+    position:absolute;left:50%;bottom:82px;transform:translateX(-50%);z-index:8;
+    background:rgba(20,28,48,.92);border:2px solid #ffd84d;color:#fff3c4;
+    font-size:10px;line-height:14px;padding:3px 8px;border-radius:2px;white-space:nowrap;
+    opacity:0;transition:opacity .3s;pointer-events:none;
+  }
+  #toast.show{opacity:1}
+
+  /* ===== 触屏按键 ===== */
+  #touch{position:absolute;inset:0;z-index:9;pointer-events:none;display:none}
+  #touch.show{display:block}
+  .tbtn{
+    position:absolute;pointer-events:auto;touch-action:none;
+    background:rgba(18,26,46,.55);border:2px solid rgba(255,224,138,.55);color:#ffe08a;
+    font-size:11px;font-family:"SimSun","宋体",monospace;border-radius:5px;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .tbtn.on{background:rgba(255,224,138,.35)}
+  .tbtn[data-dir="up"]{left:29px;bottom:58px;width:26px;height:26px}
+  .tbtn[data-dir="down"]{left:29px;bottom:6px;width:26px;height:26px}
+  .tbtn[data-dir="left"]{left:3px;bottom:32px;width:26px;height:26px}
+  .tbtn[data-dir="right"]{left:55px;bottom:32px;width:26px;height:26px}
+  #t-act{right:12px;bottom:16px;width:36px;height:36px;border-radius:50%;font-weight:bold}
+
+  /* ===== 真实对战层（全窗口 iframe：原版 webui 对局页） ===== */
+  #battleLayer{position:fixed;inset:0;z-index:999;background:#0f1219;display:flex;flex-direction:column;}
+  #battleLayer.hidden{display:none}
+  #battleBar{
+    height:42px;flex:0 0 42px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 14px;background:#161c2b;border-bottom:2px solid #2f4d8a;
+    font-family:"SimSun","宋体",monospace;color:#ffe08a;font-size:13px;letter-spacing:1px;
+  }
+  #battleBar em{font-style:normal;color:#8fa4cc;font-size:12px;margin-left:8px}
+  #btnLeaveBattle{
+    cursor:pointer;background:#243453;color:#ffe08a;border:1px solid #ffd23f;border-radius:4px;
+    padding:5px 12px;font-family:"SimSun","宋体",monospace;font-size:13px;
+  }
+  #btnLeaveBattle:hover{background:#31508a}
+  #battleLoading{flex:1;display:flex;align-items:center;justify-content:center;color:#cfd8ea;
+    font-family:"SimSun","宋体",monospace;font-size:15px;letter-spacing:2px;}
+  #battleFrame{flex:1;width:100%;border:0;background:#0f1219;display:none;}
+  #battleLayer.ready #battleFrame{display:block;}
+  #battleLayer.ready #battleLoading{display:none;}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="frameWrap">
+    <div id="frame">
+      <canvas id="game" width="320" height="240"></canvas>
+
+      <div id="minimap">
+        <div class="mm-title" id="mm-title">伏特镇</div>
+        <canvas id="mm-canvas" width="60" height="48"></canvas>
+      </div>
+
+      <div id="quests" class="hide">
+        <div class="q-title" id="q-head" title="点击收起 / 展开任务栏">
+          <span id="q-label">◆ 探索任务</span>
+          <span id="q-arrow">▾</span>
+        </div>
+        <ul id="q-list"></ul>
+      </div>
+
+      <div id="banner">
+        <div class="b-sub"></div>
+        <div class="b-main"></div>
+      </div>
+
+      <div id="toast"></div>
+      <div id="worldTag"></div>
+      <div id="hint">E 互动</div>
+
+      <div id="dialog">
+        <div id="d-name"></div>
+        <div id="d-skip" title="跳过整段对话（Enter）">跳过 ▶▶</div>
+        <div id="d-text"></div>
+        <div id="d-arrow">▼</div>
+      </div>
+
+      <div id="touch">
+        <div class="tbtn" data-dir="up">▲</div>
+        <div class="tbtn" data-dir="down">▼</div>
+        <div class="tbtn" data-dir="left">◀</div>
+        <div class="tbtn" data-dir="right">▶</div>
+        <div class="tbtn" id="t-act">A</div>
+      </div>
+    </div>
+  </div>
+  <div id="caption">
+    <span class="c-title">植物斗争 · 电系道馆</span>
+    <span class="c-tip">方向键 / WASD 移动 · E / 空格 互动 · Enter / 点「跳过」直接跳过对话</span>
+  </div>
+</div>
+
+<!-- ===== 真实对战层：由 start_demo.py 的本地服务把原版 webui 对局页嵌进来 ===== -->
+<div id="battleLayer" class="hidden">
+  <div id="battleBar">
+    <span class="bb-title">⚡ 电系道馆 · 馆主·雷藤<em>对手：内置初级人机</em></span>
+    <button id="btnLeaveBattle" type="button">← 离开道馆</button>
+  </div>
+  <div id="battleLoading">正在连接对战引擎…</div>
+  <iframe id="battleFrame" title="植物斗争 · 对局" src="about:blank"></iframe>
+</div>
+
+<script>
+'use strict';
+/* ==========================================================================
+   植物斗争 · 电系道馆（2D 概念原型）
+   - 纯 Canvas 程序化像素画：不依赖任何外部图片 / 字体 / 库
+   - 三张地图：伏特镇（室外）+ 电系道馆（室内）+ 植物雕塑园（42 尊图鉴石像）
+   - 左上角小地图、右上角任务栏；靠近人物 / 石像会在头顶显示名字
+   ========================================================================== */
+
+const TILE = 16, VW = 320, VH = 240, MOVE_DUR = 0.145;
+
+/* ---------------------------------------------------------------- 工具 */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function clamp(v,a,b){return v<a?a:(v>b?b:v)}
+function lerp(a,b,t){return a+(b-a)*t}
+function mkCanvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
+function F(ctx,x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
+
+/* ---------------------------------------------------------------- 图块绘制 */
+function paintGrass(ctx,x,y,v,rnd){
+  F(ctx,x,y,16,16, v?'#7ccb68':'#77c463');
+  ctx.fillStyle='#68b657';
+  for(let i=0;i<5;i++){ ctx.fillRect(x+(rnd()*16|0), y+(rnd()*16|0), 1,1); }
+  if(rnd()<.8){
+    const tx=x+2+(rnd()*11|0), ty=y+7+(rnd()*6|0);
+    F(ctx,tx,ty,1,2,'#56a54c'); F(ctx,tx+2,ty+1,1,2,'#56a54c'); F(ctx,tx+1,ty+2,1,1,'#56a54c');
+  }
+  if(rnd()<.15){ F(ctx,x+3+(rnd()*9|0), y+3+(rnd()*8|0), 2,1,'#9adf86'); }
+}
+function paintFlower(ctx,x,y,v,rnd){
+  paintGrass(ctx,x,y,v,rnd);
+  const cols = v? ['#ffffff','#ffe066'] : ['#ff7b7b','#ffe066'];
+  for(let k=0;k<3;k++){
+    const fx=x+2+((rnd()*10)|0), fy=y+3+((rnd()*9)|0);
+    F(ctx,fx+1,fy+2,1,2,'#3f8f45');
+    F(ctx,fx,fy,3,1,cols[k%2]);
+    F(ctx,fx+1,fy-1,1,3,cols[k%2]);
+    F(ctx,fx+1,fy,1,1,'#ffb703');
+  }
+}
+function paintPath(ctx,x,y,v,rnd){
+  F(ctx,x,y,16,16, v?'#e7d2a0':'#ead7a8');
+  ctx.fillStyle='#d5bd88';
+  for(let i=0;i<4;i++) ctx.fillRect(x+(rnd()*15|0), y+(rnd()*15|0), 1,1);
+  ctx.fillStyle='#f6ecc9';
+  for(let i=0;i<2;i++) ctx.fillRect(x+(rnd()*15|0), y+(rnd()*15|0), 2,1);
+}
+function paintSand(ctx,x,y,rnd){
+  F(ctx,x,y,16,16,'#e2c98f');
+  F(ctx,x+3,y+5,2,1,'#d0b476'); F(ctx,x+10,y+10,2,1,'#d0b476'); F(ctx,x+8,y+3,1,1,'#f2dfae');
+}
+function paintWater(ctx,x,y,v,rnd){
+  F(ctx,x,y,16,16, v?'#4b98e4':'#4793de');
+  F(ctx,x+2,y+4,5,1,'#74bdf7'); F(ctx,x+9,y+10,5,1,'#6cb5f2');
+  F(ctx,x+5,y+13,3,1,'#3f83cc');
+}
+function paintTree(ctx,x,y,v,rnd){
+  paintGrass(ctx,x,y,v?1:0,rnd);
+  F(ctx,x+6,y+11,4,5,'#6b4a2f'); F(ctx,x+6,y+12,1,4,'#543823');
+  F(ctx,x+1,y+11,14,1,'#235c37');
+  F(ctx,x+2,y+1,12,11,'#2e7f46');
+  F(ctx,x+1,y+3,14,7,'#2e7f46');
+  F(ctx,x+3,y+2,9,3,'#3f9c58');
+  F(ctx,x+3,y+2,4,2,'#63c176');
+  F(ctx,x+2,y+4,2,2,'#49aa60');
+  F(ctx,x+9,y+6,4,3,'#3a9352');
+  F(ctx,x+3,y+9,2,2,'#276d3d'); F(ctx,x+11,y+9,2,2,'#276d3d');
+  F(ctx,x+6,y,4,1,'#3f9c58');
+}
+function paintSign(ctx,x,y){
+  paintGrass(ctx,x,y,0,mulberry32(x*31+y));
+  F(ctx,x+7,y+9,2,7,'#7a5634');
+  F(ctx,x+2,y+2,12,9,'#c99555'); F(ctx,x+2,y+2,12,1,'#e6b97a'); F(ctx,x+2,y+10,12,1,'#96693a');
+  F(ctx,x+4,y+4,8,1,'#7c5a36'); F(ctx,x+4,y+6,6,1,'#7c5a36'); F(ctx,x+4,y+8,7,1,'#7c5a36');
+}
+function paintLamp(ctx,x,y){
+  paintGrass(ctx,x,y,1,mulberry32(x*13+y));
+  F(ctx,x+7,y+7,2,9,'#5d6678'); F(ctx,x+7,y+7,1,9,'#7a859b');
+  F(ctx,x+5,y+13,6,2,'#3e4554');
+  F(ctx,x+4,y+2,8,6,'#2a3140'); F(ctx,x+5,y+3,6,4,'#ffe066'); F(ctx,x+7,y+4,2,2,'#fff7c2');
+  F(ctx,x+6,y+1,4,1,'#3e4554');
+}
+
+/* ---------------------------------------------------------------- 植物雕塑园地表 */
+function paintGardenLawn(ctx,x,y,v,rnd){
+  F(ctx,x,y,16,16, v?'#d2e8bc':'#cce2b4');
+  for(let i=0;i<7;i++){ F(ctx, x+(rnd()*15|0), y+(rnd()*15|0), 1,1, '#b3d096'); }
+  for(let i=0;i<2;i++){ F(ctx, x+2+(rnd()*10|0), y+3+(rnd()*9|0), 1,2, '#93bf7f'); }
+}
+function paintGardenPath(ctx,x,y,v,rnd){
+  F(ctx,x,y,16,16, v?'#e8e0cf':'#e3dbc8');
+  F(ctx,x,y,16,1,'#cfc5ae'); F(ctx,x,y+8,16,1,'#cfc5ae');
+  F(ctx,x+8,y,1,8,'#cfc5ae'); F(ctx,x+(v?4:12),y+8,1,8,'#cfc5ae');
+  F(ctx,x+2,y+2,3,1,'#f6f0e3'); F(ctx,x+10,y+10,3,1,'#f6f0e3');
+}
+function paintGardenFlower(ctx,x,y,v,rnd){
+  paintGardenLawn(ctx,x,y,v,rnd);
+  const cols = v?['#ffffff','#ffe066','#c9a6ff']:['#ff8fa3','#ffe066','#8fd0ff'];
+  for(let k=0;k<3;k++){
+    const fx=x+2+((rnd()*11)|0), fy=y+3+((rnd()*9)|0);
+    F(ctx,fx+1,fy+2,1,2,'#4f8f45'); F(ctx,fx,fy,3,1,cols[k]); F(ctx,fx+1,fy-1,1,3,cols[k]); F(ctx,fx+1,fy,1,1,'#ffb703');
+  }
+}
+
+/* ---------------------------------------------------------------- 道馆外观（160×128） */
+function drawGymExterior(ctx, px, py){
+  const r=(x,y,w,h,c)=>F(ctx,px+x,py+y,w,h,c);
+  // 屋顶（梯形）
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(px+26,py+4); ctx.lineTo(px+134,py+4); ctx.lineTo(px+158,py+52); ctx.lineTo(px+2,py+52);
+  ctx.closePath(); ctx.fillStyle='#33518f'; ctx.fill(); ctx.clip();
+  for(let yy=8; yy<52; yy+=8) r(0,yy,160,2,'#4467ad');
+  for(let yy=12; yy<52; yy+=16) r(0,yy,160,1,'#2a4278');
+  r(26,4,6,48,'#4a6eb6');
+  ctx.restore();
+  ctx.strokeStyle='#1b2b4d'; ctx.lineWidth=2;
+  ctx.beginPath();
+  ctx.moveTo(px+26,py+4); ctx.lineTo(px+134,py+4); ctx.lineTo(px+158,py+52); ctx.lineTo(px+2,py+52);
+  ctx.closePath(); ctx.stroke();
+  // 檐口饰条
+  r(0,52,160,4,'#ffd23f'); r(0,55,160,1,'#c9931f'); r(0,56,160,1,'#1b2b4d');
+  // 圆形闪电徽章
+  ctx.fillStyle='#1b2b4d'; ctx.beginPath(); ctx.arc(px+80,py+34,18,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#ffd23f'; ctx.beginPath(); ctx.arc(px+80,py+34,15,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#f0a91e'; ctx.beginPath(); ctx.arc(px+80,py+34,13,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#ffd23f'; ctx.beginPath(); ctx.arc(px+80,py+34,11.5,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#1b2b4d'; ctx.beginPath();
+  ctx.moveTo(px+84,py+21); ctx.lineTo(px+71,py+37); ctx.lineTo(px+79,py+37);
+  ctx.lineTo(px+75,py+48); ctx.lineTo(px+90,py+31); ctx.lineTo(px+82,py+31);
+  ctx.closePath(); ctx.fill();
+  // 墙体
+  r(8,56,144,72,'#e9e3d2');
+  for(let yy=64; yy<120; yy+=8) r(8,yy,144,1,'#d5ccb7');
+  for(let yy=56; yy<120; yy+=8){
+    for(let xx=12; xx<152; xx+=24) r(xx+((yy/8)%2)*12, yy+2, 1,6, '#dcd3bf');
+  }
+  r(8,56,8,72,'#cbc2ab'); r(144,56,8,72,'#cbc2ab');
+  r(8,56,2,72,'#e0d8c4'); r(144,56,2,72,'#e0d8c4');
+  r(8,120,144,8,'#8b8577'); r(8,120,144,1,'#6d685d');
+  // 窗
+  function win(x,y){
+    r(x,y,22,26,'#2f4d8a');
+    r(x+2,y+2,18,22,'#8fd8ef');
+    r(x+2,y+2,18,7,'#bdeefa');
+    r(x+10,y+2,2,22,'#2f4d8a');
+    r(x+2,y+11,18,2,'#2f4d8a');
+    r(x+4,y+14,5,6,'#6cc5ee');
+    r(x+1,y+24,20,3,'#bfb69f');
+  }
+  win(26,68); win(112,68);
+  // 招牌
+  r(50,62,60,18,'#1b2b4d');
+  r(52,64,56,14,'#2f4d8a');
+  r(52,64,56,2,'#4467ad');
+  ctx.fillStyle='#ffd23f';
+  ctx.font='bold 12px "SimSun","宋体",serif';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('电系道馆', px+80, py+72);
+  ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+  // 门
+  r(60,84,40,44,'#1b2b4d');
+  r(62,86,36,42,'#2f4d8a');
+  r(65,89,14,36,'#6cc5ee'); r(81,89,14,36,'#6cc5ee');
+  r(65,89,14,4,'#a9e7fa'); r(81,89,14,4,'#a9e7fa');
+  r(71,99,2,5,'#ffd23f'); r(70,103,4,1,'#ffd23f'); r(71,104,2,4,'#ffd23f');
+  r(87,99,2,5,'#ffd23f'); r(86,103,4,1,'#ffd23f'); r(87,104,2,4,'#ffd23f');
+  r(77,107,1,4,'#ffd23f'); r(85,107,1,4,'#ffd23f');
+  r(58,82,44,2,'#ffd23f');
+  r(56,125,48,3,'#9aa3b5'); r(56,125,48,1,'#bcc4d4');
+}
+
+/* ---------------------------------------------------------------- 四株电系植物像素画 */
+function drawPlantTrumpet(ctx,x,y){
+  F(ctx,x+7,y+8,2,8,'#3f9a52'); F(ctx,x+5,y+11,3,2,'#4fb563'); F(ctx,x+8,y+12,3,2,'#4fb563');
+  F(ctx,x+5,y+4,6,5,'#7a52c7'); F(ctx,x+6,y+3,4,1,'#7a52c7');
+  F(ctx,x+2,y+1,12,4,'#a98cf0'); F(ctx,x+4,y,8,1,'#a98cf0');
+  F(ctx,x+3,y+2,10,2,'#4a2f80'); F(ctx,x+5,y+2,6,1,'#2c1b52');
+  F(ctx,x+3,y+1,2,1,'#d9caff'); F(ctx,x+1,y+6,1,2,'#ffd93d'); F(ctx,x+14,y+4,1,2,'#ffd93d');
+  F(ctx,x+13,y,2,1,'#ffe98a'); F(ctx,x,y+2,1,1,'#ffe98a');
+}
+function drawPlantBlueberry(ctx,x,y){
+  F(ctx,x+2,y+1,6,3,'#3fa35c'); F(ctx,x+3,y,4,1,'#5fc477'); F(ctx,x+9,y+2,5,3,'#3fa35c'); F(ctx,x+10,y+1,3,1,'#5fc477');
+  function berry(bx,by){
+    F(ctx,bx+1,by,4,1,'#5b76e6'); F(ctx,bx,by+1,6,5,'#4a63d6'); F(ctx,bx+1,by+6,4,1,'#4a63d6');
+    F(ctx,bx+1,by+1,2,2,'#9db2ff'); F(ctx,bx+4,by+4,2,1,'#2f41a3');
+  }
+  berry(x+2,y+4); berry(x+8,y+3); berry(x+5,y+8);
+  F(ctx,x+14,y+6,1,3,'#ffd93d'); F(ctx,x,y+8,1,2,'#ffe98a'); F(ctx,x+14,y+1,1,2,'#ffe98a');
+}
+function drawPlantLightningGrass(ctx,x,y){
+  F(ctx,x+2,y+7,2,9,'#4fae5a'); F(ctx,x+5,y+5,2,11,'#5ec46a'); F(ctx,x+9,y+6,2,10,'#4fae5a'); F(ctx,x+12,y+8,2,8,'#5ec46a');
+  F(ctx,x+1,y+10,2,6,'#3f9a52'); F(ctx,x+13,y+11,2,5,'#3f9a52');
+  F(ctx,x+8,y+1,2,4,'#ffd93d'); F(ctx,x+6,y+5,4,2,'#ffd93d'); F(ctx,x+5,y+6,2,2,'#ffd93d');
+  F(ctx,x+7,y+7,2,4,'#ffd93d'); F(ctx,x+6,y+10,2,2,'#ffe98a');
+  F(ctx,x+10,y+2,1,1,'#fff3b0'); F(ctx,x+3,y+4,1,1,'#fff3b0');
+}
+function drawPlantCatTail(ctx,x,y){
+  F(ctx,x+4,y+6,2,10,'#3f9a52'); F(ctx,x+10,y+5,2,11,'#3f9a52');
+  F(ctx,x+2,y+1,6,6,'#4fc4b0'); F(ctx,x+1,y+2,8,4,'#4fc4b0'); F(ctx,x+2,y,6,1,'#7fe3d2'); F(ctx,x+4,y+2,2,3,'#2f9a8c');
+  F(ctx,x+8,y,6,6,'#4fc4b0'); F(ctx,x+8,y+1,7,4,'#4fc4b0'); F(ctx,x+10,y+1,2,3,'#2f9a8c'); F(ctx,x+9,y,2,1,'#7fe3d2');
+  F(ctx,x+14,y+4,2,1,'#ffd93d'); F(ctx,x+13,y+7,1,3,'#ffd93d'); F(ctx,x,y+8,1,2,'#ffe98a'); F(ctx,x+7,y+13,2,1,'#ffe98a');
+}
+
+/* ---------------------------------------------------------------- 植物雕塑园石像（42 尊，共用石座） */
+function drawStatue(ctx, s){
+  const x=s.tx*16, y=s.ty*16, oy=y+7;
+  const r=(dx,dy,w,h,c)=>F(ctx,x+dx,oy+dy,w,h,c);
+  // 石座
+  F(ctx,x+1,y+14,14,2,'rgba(0,0,0,.22)');
+  r(1,6,14,3,'#a9a294'); r(3,3,10,4,'#c6bfae'); r(3,3,2,4,'#a9a294');
+  r(2,2,12,2,'#efeadc'); r(2,5,12,1,'#8f897b');
+  r(3,5,3,1,'#7daf6b'); r(12,5,2,1,'#6f9e66');
+  r(6,4,4,2,'#e8b94f'); r(7,4,2,1,'#fff0b0'); r(10,4,1,2,'#b98a2e');
+  // 石像本体
+  const c1=s.c1, c2=s.c2, c3=s.c3, lf='#5f9e57', lf2='#7cc46a';
+  r(3,-1,10,1,'rgba(0,0,0,.16)');
+  switch(s.shape){
+    case 'sprout':
+      r(5,-5,6,4,c1); r(6,-4,4,2,c3); r(7,-10,2,6,lf);
+      r(3,-11,4,2,lf2); r(4,-12,2,1,c3); r(9,-13,4,2,lf2); r(10,-14,2,1,c3);
+      r(4,-7,2,2,c3); r(10,-7,2,2,c3);
+      break;
+    case 'shield':
+      r(3,-18,10,10,c1); r(2,-16,12,6,c1); r(4,-8,8,2,c1); r(6,-6,4,2,c1);
+      r(3,-18,10,2,c3); r(2,-16,2,8,c2); r(12,-16,1,8,c2); r(4,-8,2,2,c2);
+      r(7,-15,2,7,c3); r(5,-13,6,2,c3);
+      break;
+    case 'mushroom':
+      r(7,-8,2,8,'#ddd6c6'); r(6,-5,1,4,'#b5ad9c');
+      r(3,-15,10,8,c1); r(2,-12,12,5,c1); r(4,-16,8,1,c3); r(2,-8,12,1,c2);
+      r(4,-13,2,2,c3); r(9,-14,2,2,c3); r(7,-10,2,2,c3);
+      break;
+    case 'fruit':
+      r(4,-13,8,2,c1); r(2,-11,12,7,c1); r(3,-4,10,2,c1); r(4,-2,8,1,c2);
+      r(4,-12,3,2,c3); r(3,-10,1,4,c3); r(11,-8,2,3,c2);
+      r(5,-15,2,2,lf); r(8,-16,4,2,lf2); r(11,-17,2,2,c3);
+      if(s.name==='水蜜桃'||s.name==='仙桃') r(7,-10,1,7,c2);
+      break;
+    case 'berry':
+      r(4,-11,8,2,c1); r(3,-9,10,6,c1); r(5,-3,6,2,c1); r(4,-10,2,2,c3);
+      r(6,-8,1,1,c3); r(9,-6,1,1,c3); r(5,-5,1,1,c3); r(10,-9,1,1,c2);
+      r(5,-12,2,1,lf); r(8,-12,2,1,lf2);
+      break;
+    case 'blades':
+      r(7,-20,2,20,c1); r(6,-18,2,18,c2); r(9,-17,2,17,c1);
+      r(3,-16,2,16,c1); r(2,-13,2,13,c2); r(11,-16,2,16,c1); r(12,-13,2,13,c2);
+      r(4,-21,2,8,c3); r(10,-19,2,7,c3); r(6,-4,4,4,lf);
+      break;
+    case 'cabbage':
+      r(4,-10,8,3,'#f4f7d8'); r(2,-12,12,6,c1); r(3,-5,10,4,c2); r(5,-13,6,2,c3);
+      r(4,-9,2,5,c3); r(10,-9,2,5,c2); r(7,-11,2,6,'#e6f2c0');
+      break;
+    case 'pitcher':
+      r(11,-20,2,9,lf); r(9,-21,5,2,lf2);
+      r(5,-15,6,3,c1); r(4,-12,8,8,c1); r(5,-4,6,3,c2); r(6,-16,4,1,c3);
+      r(5,-10,2,5,c3); r(9,-9,1,4,c2); r(7,-12,1,4,c2);
+      break;
+    case 'pineapple':
+      r(4,-12,8,10,c1); r(3,-10,10,6,c1); r(5,-2,6,2,c2);
+      r(5,-11,2,2,c3); r(9,-9,2,2,c3); r(5,-7,2,2,c3); r(9,-5,2,2,c2); r(7,-8,2,2,c2);
+      r(6,-17,2,5,lf); r(4,-15,2,4,lf2); r(10,-15,2,4,lf2); r(8,-18,1,6,c3);
+      break;
+    case 'grass':
+      r(2,-12,2,12,c1); r(5,-16,2,16,c1); r(8,-19,2,19,c1); r(11,-15,2,15,c2); r(13,-9,2,9,c2);
+      r(4,-5,2,5,c2); r(9,-6,2,6,c1); r(8,-21,2,3,c3); r(6,-12,1,4,c3);
+      break;
+    case 'gourd':
+      r(5,-8,6,5,c1); r(6,-16,4,8,c1); r(4,-10,8,2,c3);
+      r(4,-6,8,4,c1); r(5,-2,6,1,c2); r(8,-18,1,2,lf); r(9,-18,3,2,lf2);
+      r(5,-12,1,3,c3);
+      break;
+    case 'flower': {
+      r(7,-14,2,14,lf); r(4,-8,3,2,lf2); r(9,-11,3,2,lf2);
+      r(6,-24,4,5,c1); r(6,-12,4,5,c1); r(1,-19,5,4,c1); r(10,-19,5,4,c1);
+      r(4,-22,2,2,c1); r(10,-22,2,2,c1); r(4,-14,2,2,c1); r(10,-14,2,2,c1);
+      if(s.name==='食人花'){ r(5,-19,6,5,c2); r(5,-19,1,1,c3); r(7,-19,1,1,c3); r(9,-19,1,1,c3); r(6,-16,1,1,c3); r(8,-16,1,1,c3); }
+      else { r(5,-19,6,5,c3); r(7,-17,2,2,c2); }
+      break;
+    }
+    case 'darkflower':
+      r(7,-13,2,13,c2); r(2,-21,5,5,c1); r(9,-21,5,5,c1); r(4,-25,4,5,c1); r(8,-25,4,5,c1);
+      r(2,-16,5,5,c1); r(9,-16,5,5,c1); r(6,-21,4,5,'#0e0a18'); r(7,-20,2,2,c3);
+      r(3,-14,2,2,c2); r(11,-14,2,2,c2);
+      break;
+    case 'trumpet':
+      r(7,-10,2,10,lf); r(5,-16,6,6,c1); r(3,-19,10,4,c3); r(2,-20,12,2,c1); r(4,-18,8,1,c2);
+      r(2,-22,2,2,c3); r(13,-22,2,2,c3); r(4,-11,3,2,lf2);
+      break;
+    case 'melon':
+      r(3,-12,10,3,c1); r(2,-10,12,7,c1); r(4,-3,8,2,c2);
+      r(5,-11,1,8,c2); r(8,-11,1,8,c2); r(11,-11,1,8,c2);
+      r(4,-8,2,3,c3); r(8,-14,2,2,lf); r(10,-15,3,2,lf2);
+      break;
+    case 'star':
+      r(7,-20,2,18,c1); r(4,-17,8,3,c1); r(2,-14,12,4,c1); r(4,-10,8,3,c1); r(6,-18,4,14,c3);
+      r(6,-13,4,3,c3); r(7,-15,2,8,c2);
+      break;
+    case 'worm':
+      r(3,-8,3,5,c1); r(5,-6,4,4,c1); r(8,-7,4,4,c1); r(11,-5,3,4,c1);
+      r(5,-7,2,2,c3); r(9,-6,2,2,c3); r(10,-13,2,6,lf); r(8,-15,3,2,lf2); r(12,-14,3,2,lf2);
+      r(12,-6,1,1,c2);
+      break;
+    case 'spiky':
+      r(5,-13,6,10,c1); r(3,-11,10,6,c1); r(4,-6,8,2,c1); r(6,-15,4,2,c1);
+      r(7,-19,2,4,c2); r(7,-3,2,2,c2); r(1,-11,2,4,c2); r(13,-11,2,4,c2);
+      r(3,-16,2,3,c2); r(11,-16,2,3,c2); r(2,-6,2,3,c2); r(12,-6,2,3,c2);
+      r(5,-12,2,3,c3); r(9,-8,1,1,c3);
+      break;
+    case 'corn':
+      r(5,-17,6,14,c1); r(4,-15,8,10,c1); r(6,-2,4,1,c2);
+      r(6,-15,1,1,c3); r(9,-14,1,1,c3); r(5,-12,1,1,c3); r(8,-11,1,1,c3); r(10,-9,1,1,c3); r(6,-8,1,1,c3);
+      r(3,-12,2,8,lf); r(11,-13,2,9,lf2); r(8,-19,1,3,c3);
+      break;
+    case 'horn':
+      r(5,-13,6,10,c1); r(4,-11,8,6,c1); r(6,-3,4,2,c2);
+      r(2,-18,4,2,c2); r(1,-16,2,4,c2); r(10,-18,4,2,c2); r(13,-16,2,4,c2);
+      r(6,-11,3,3,c3); r(7,-12,1,1,c3);
+      break;
+    case 'cattail':
+      r(4,-15,2,15,lf); r(11,-13,2,13,lf);
+      r(2,-20,5,7,c1); r(3,-21,3,1,c3); r(2,-19,1,4,c2);
+      r(10,-17,5,6,c1); r(11,-18,3,1,c3); r(10,-16,1,3,c2);
+      break;
+    case 'multi':
+      r(4,-9,2,9,lf); r(8,-11,2,11,lf); r(12,-8,2,8,lf);
+      r(3,-14,4,5,c1); r(2,-13,6,3,c1); r(4,-12,1,1,c3);
+      r(7,-16,4,5,c1); r(6,-15,6,3,c1); r(8,-14,1,1,c3);
+      r(11,-13,4,5,c1); r(10,-12,6,3,c1); r(12,-11,1,1,c3);
+      break;
+    case 'agave':
+      r(7,-17,2,15,c2); r(5,-14,2,12,c1); r(9,-14,2,12,c1);
+      r(2,-12,3,10,c1); r(11,-12,3,10,c1); r(3,-16,2,5,c3); r(11,-16,2,5,c3);
+      r(5,-4,6,4,c2); r(7,-19,2,3,c3);
+      break;
+  }
+}
+
+/* ---------------------------------------------------------------- 人物绘制 */
+const DEFS = {
+  player:   {hat:'#f0c14b', hatShade:'#c8962c', band:'#d64541', hair:'#4a3226', skin:'#f7d1a4', skinShade:'#ddb181', shirt:'#3aa36a', shirtShade:'#2a7e50', pants:'#5b4636', pantsShade:'#3e2f24', shoe:'#2a2a2a', pack:'#c98b4c'},
+  researcher:{hat:null, hair:'#3b3f4a', hairShade:'#2a2d36', skin:'#f3cda1', skinShade:'#d9ad7f', shirt:'#f4f1ea', shirtShade:'#d7d2c4', pants:'#3d4a6b', pantsShade:'#2b3550', shoe:'#2a2a2a', glasses:true},
+  kid:      {hat:'#3b82d6', hatShade:'#2a5fa8', band:'#ffd23f', hair:'#6a4a2f', skin:'#f8d6ab', skinShade:'#e0b385', shirt:'#f28c4a', shirtShade:'#cf6c2f', pants:'#4a6fa5', pantsShade:'#33527c', shoe:'#3a3a3a'},
+  apprentice:{hat:'#3f9e9e', hatShade:'#2c7777', band:'#ffd23f', hair:'#2f2a33', skin:'#f5cfa2', skinShade:'#dcae7f', shirt:'#33507e', shirtShade:'#243b60', pants:'#2b3a55', pantsShade:'#1d283c', shoe:'#1e1e1e', scarf:'#ffd23f'},
+  leader:   {hat:null, spikyHair:true, hair:'#ffd93d', hairShade:'#e0a51e', skin:'#f2c79b', skinShade:'#d8a878', shirt:'#3a2c5a', shirtShade:'#281d40', shirtTrim:'#ffd23f', pants:'#241c36', pantsShade:'#181226', shoe:'#14101f', cape:true},
+  scholar:  {hat:'#c04f4f', hatShade:'#943939', band:'#ffe08a', hair:'#3a2f2a', skin:'#f4cfa3', skinShade:'#dcae80', shirt:'#e8e4d8', shirtShade:'#c9c4b4', pants:'#4c5670', pantsShade:'#343d54', shoe:'#2c2c2c', glasses:true},
+};
+
+function drawPerson(ctx, cx, by, dir, step, d){
+  const T = step ? -1 : 0;
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(by));
+  if(dir==='right') ctx.scale(-1,1);
+  const f=(x,y,w,h,c)=>F(ctx,x,y,w,h,c);
+  f(-5,-1,10,2,'rgba(0,0,0,0.25)');
+
+  // ---------- 侧面（左；右靠镜像） ----------
+  if(dir==='left'||dir==='right'){
+    f(-4,-2+(step?1:0),4,2,d.shoe);
+    f(1,-2,3,2,d.shoe);
+    f(-3,-5,6,3,d.pants); f(-3,-5,1,3,d.pantsShade);
+    if(d.cape){ f(-5,-12+T,10,9,d.shirt); f(-5,-4+T,10,1,d.shirtTrim); f(3,-12+T,2,9,d.shirtShade); }
+    else { f(-3,-11+T,6,6,d.shirt); f(2,-11+T,1,6,d.shirtShade); }
+    if(d.scarf) f(-3,-11+T,6,2,d.scarf);
+    const ay=(step?1:0);
+    f(-2,-10+T,3,4,d.shirt); f(-2+ay,-7+T,3,2,d.skin);
+    f(-4,-17+T,7,6,d.skin); f(-4,-17+T,1,4,d.skinShade);
+    f(1,-16+T,2,4,d.hair);
+    f(-3,-15+T,1,2,'#22202a');
+    if(d.glasses) f(-4,-15+T,2,1,'#2b2b33');
+    if(d.spikyHair){
+      f(-4,-21+T,8,5,d.hair); f(-5,-22+T,2,2,d.hair); f(-1,-23+T,2,3,d.hair); f(2,-22+T,2,2,d.hair);
+      f(2,-19+T,2,3,d.hairShade);
+    } else if(d.hat){
+      f(-6,-18+T,9,2,d.hat); f(-6,-16+T,9,1,d.hatShade);
+      f(-3,-22+T,7,5,d.hat); f(2,-22+T,2,5,d.hatShade); f(-3,-19+T,7,1,d.band||d.hatShade);
+    } else {
+      f(-4,-21+T,8,4,d.hair); f(1,-21+T,2,3,d.hairShade); f(1,-17+T,1,2,d.hair);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // ---------- 正面 / 背面 ----------
+  f(-4,-2+(step?1:0),3,2,d.shoe);
+  f(1,-2,3,2,d.shoe);
+  f(-4,-5,8,3,d.pants); f(-1,-5,2,3,d.pantsShade);
+  const ay=(step?1:0);
+  f(-6,-10+T+ay,2,4,d.shirt); f(-6,-7+T+ay,2,2,d.skin);
+  f(4,-10+T,2,4,d.shirt); f(4,-7+T,2,2,d.skin);
+
+  if(dir==='up'){
+    if(d.cape){ f(-5,-12+T,10,9,d.shirt); f(-5,-4+T,10,1,d.shirtTrim); f(3,-12+T,2,9,d.shirtShade); }
+    else { f(-4,-11+T,8,6,d.shirt); f(2,-11+T,2,6,d.shirtShade); }
+    if(d.scarf) f(-4,-11+T,8,2,d.scarf);
+    if(d.pack){ f(-3,-10+T,6,4,d.pack); f(-3,-10+T,6,1,'#8f5f30'); }
+    f(-5,-17+T,10,6,d.hair); f(-5,-17+T,10,1,d.hairShade);
+  } else {
+    if(d.cape){ f(-5,-12+T,10,9,d.shirt); f(-5,-4+T,10,1,d.shirtTrim); f(3,-12+T,2,9,d.shirtShade); }
+    else { f(-4,-11+T,8,6,d.shirt); f(2,-11+T,2,6,d.shirtShade); }
+    if(d.scarf) f(-4,-11+T,8,2,d.scarf);
+    f(-5,-17+T,10,6,d.skin); f(-5,-17+T,10,1,d.skinShade);
+    f(-5,-16+T,1,3,d.hair); f(4,-16+T,1,3,d.hair);
+    f(-3,-15+T,1,2,'#22202a'); f(2,-15+T,1,2,'#22202a');
+    if(d.glasses){ f(-4,-15+T,3,1,'#2b2b33'); f(1,-15+T,3,1,'#2b2b33'); f(-1,-15+T,2,1,'#2b2b33'); }
+  }
+  // 帽子 / 头发
+  if(d.spikyHair){
+    f(-5,-21+T,10,5,d.hair); f(-6,-22+T,2,2,d.hair); f(-2,-23+T,2,3,d.hair); f(1,-23+T,2,3,d.hair); f(4,-22+T,2,2,d.hair);
+    f(3,-19+T,2,3,d.hairShade);
+  } else if(d.hat){
+    f(-6,-18+T,12,2,d.hat); f(-6,-16+T,12,1,d.hatShade);
+    f(-4,-22+T,8,5,d.hat); f(2,-22+T,2,5,d.hatShade); f(-4,-19+T,8,1,d.band||d.hatShade);
+  } else {
+    f(-5,-21+T,10,4,d.hair); f(2,-21+T,3,3,d.hairShade);
+    if(dir!=='up'){ f(-5,-17+T,1,2,d.hair); f(4,-17+T,1,2,d.hair); }
+  }
+  ctx.restore();
+}
+
+/* ==========================================================================
+   地图数据
+   ========================================================================== */
+const NPCS = {
+  town: [
+    {id:'researcher', name:'研究员·苗叔', tx:9,  ty:15, dir:'right', def:'researcher'},
+    {id:'kid',        name:'小孩·小芽',   tx:21, ty:14, dir:'left',  def:'kid'},
+    {id:'apprentice', name:'道馆见习生',   tx:16, ty:11, dir:'down',  def:'apprentice'},
+  ],
+  gym: [
+    {id:'leader',  name:'馆主·雷藤',     tx:10, ty:4,  dir:'down', def:'leader'},
+    {id:'scholar', name:'道馆学员·小穗', tx:12, ty:11, dir:'left', def:'scholar'},
+  ],
+  garden: [
+    {id:'gardener', name:'雕塑园管理员', tx:17, ty:21, dir:'left', def:'scholar'},
+  ],
+};
+
+const PEDESTALS = {
+  horn: {key:'horn', tx:3,  title:'过载喇叭花', cost:4,
+    draw: drawPlantTrumpet,
+    lines:[
+      '电系里最基础的一株：单体攻击削防 3。',
+      '攻击带「闪电一击」，打中后会弹出一条闪电链。',
+      '代价是释放时自扣半条命——名副其实的过载。',
+    ]},
+  blue: {key:'blue', tx:7,  title:'聚电蓝莓', cost:5,
+    draw: drawPlantBlueberry,
+    lines:[
+      '电系的核心：召唤后可以继续充能。',
+      '充能不到 7 颗，只加暴击和防御，攻击不带闪电一击。',
+      '充到 7 颗以上（奇数）才带闪电一击；偶数按 X−1 算。',
+      '它还能把过载喇叭花、闪电草、猫尾草勾来，替自己出阵。',
+    ]},
+  grass:{key:'grass', tx:12, title:'闪电草', cost:9,
+    draw: drawPlantLightningGrass,
+    lines:[
+      '单体削防 7，同样带闪电一击。',
+      '释放时获得当局超防，而且是「不灭」植物——不想打也得打。',
+      '场上同时出现两株闪电草，会触发「反馈湮灭」。',
+    ]},
+  cat:  {key:'cat',  tx:16, title:'猫尾草', cost:13,
+    draw: drawPlantCatTail,
+    lines:[
+      '连击 3 发，每发削防 5，每一发都带闪电一击。',
+      '释放时同样获得超防。',
+      '目标只能是最靠近自己的活人——没法自选，甩到谁算谁。',
+    ]},
+};
+
+const MAPS = {};
+
+/* 植物雕塑园 · 42 株植物图鉴数据（由 plants_data.py + data/图鉴文案.json 生成） */
+const PLANT_STATUES = [
+ {
+  "no": "01",
+  "name": "种子",
+  "cost": 0,
+  "desc": "基础植物，攒种子的核心（释放才产种子）",
+  "flavor": [
+   "它不生产种子，它只是种子的搬运工。"
+  ],
+  "shape": "sprout",
+  "c1": "#8fd16b",
+  "c2": "#4f8f45",
+  "c3": "#ffe07a"
+ },
+ {
+  "no": "02",
+  "name": "木盾",
+  "cost": 0,
+  "desc": "基础植物，防御被上属性无视；【免疫食人花】（噬魂类里唯一被它挡住的）；【绝缘性-铜】（免疫一切电系伤害，含[闪电链]）",
+  "flavor": [
+   "四格防御。它把这件事说得很响亮。"
+  ],
+  "shape": "shield",
+  "c1": "#c99555",
+  "c2": "#8f6c1c",
+  "c3": "#e8c07a"
+ },
+ {
+  "no": "03",
+  "name": "地盾",
+  "cost": 0,
+  "desc": "基础植物，免平/上（专防终极植物），防不了其它攻击",
+  "flavor": [
+   "防御值那一栏写着 0。它认为这一栏不重要。",
+   "数值是 0，态度是「你打不动」。",
+   "它把防御那一栏当成了装饰。",
+   "别问它怎么挡住的，问就是不屑解释。"
+  ],
+  "shape": "shield",
+  "c1": "#9aa3b5",
+  "c2": "#5d6678",
+  "c3": "#cfd7e6"
+ },
+ {
+  "no": "04",
+  "name": "小喷菇",
+  "cost": 0,
+  "desc": "耗半条命发动，开局就能出",
+  "flavor": [
+   "帅是一种感觉"
+  ],
+  "shape": "mushroom",
+  "c1": "#b38add",
+  "c2": "#7a52c7",
+  "c3": "#e6d6fb"
+ },
+ {
+  "no": "05",
+  "name": "大喷菇",
+  "cost": 0,
+  "desc": "充能植物：攻击力=充能数+1，防御力=充能数，伤害仅半条命；散连击2（打两个不同的人）；两端克制小喷菇",
+  "flavor": [
+   "充多少，就有多少脾气。"
+  ],
+  "shape": "mushroom",
+  "c1": "#8f63d6",
+  "c2": "#5b3aa0",
+  "c3": "#d9c2f5"
+ },
+ {
+  "no": "06",
+  "name": "人参果",
+  "cost": 0,
+  "desc": "充能植物：充 n 种子 → 防御 n，并给编号前段=n 的整段植物上标记；该段每出现一次记一笔，累积≥3 时全场该段植物吃穿透伤害（无视防御；它自己也算该段的一株）",
+  "flavor": [
+   "它记性好得让人不舒服。",
+   "它不吵架，它记账。",
+   "跟记性太好的人打交道，最好别欠。"
+  ],
+  "shape": "fruit",
+  "c1": "#f5e2a0",
+  "c2": "#c9a64a",
+  "c3": "#fff3c4"
+ },
+ {
+  "no": "11",
+  "name": "草莓",
+  "cost": 1,
+  "desc": "V1三植物之一",
+  "flavor": [
+   "毒龙钻！！"
+  ],
+  "shape": "berry",
+  "c1": "#f05a5a",
+  "c2": "#b02f3c",
+  "c3": "#ffe9c9"
+ },
+ {
+  "no": "12",
+  "name": "小刀叶",
+  "cost": 1,
+  "desc": "刀叶类：消除【前段 0~2】的植物（植物之基、大喷菇除外）；可连切；同一玩家连出三次 → 自扣半条命",
+  "flavor": [
+   "削谁不是削。"
+  ],
+  "shape": "blades",
+  "c1": "#7ed36f",
+  "c2": "#3f8f45",
+  "c3": "#e6f2e0"
+ },
+ {
+  "no": "21",
+  "name": "白菜",
+  "cost": 2,
+  "desc": "",
+  "flavor": [
+   "机会，来了？！"
+  ],
+  "shape": "cabbage",
+  "c1": "#b9df8a",
+  "c2": "#6fa84c",
+  "c3": "#f4f7d8"
+ },
+ {
+  "no": "22",
+  "name": "猪笼草",
+  "cost": 2,
+  "desc": "不攻击；【队友门】：在场（已释放）时，当局一切『增加队友连接』只能落在它身上 —— 番茄(107) 的连接会被强制偏移到某株猪笼草（多株则由番茄再选一次）…",
+  "flavor": [
+   "所有的缘分，最后都要落在它身上。"
+  ],
+  "shape": "pitcher",
+  "c1": "#8fbf5a",
+  "c2": "#5b7a35",
+  "c3": "#c98ad6"
+ },
+ {
+  "no": "31",
+  "name": "小菠萝",
+  "cost": 3,
+  "desc": "",
+  "flavor": [
+   "三耗种，综属性，三格防。和它的表哥一样朴素。"
+  ],
+  "shape": "pineapple",
+  "c1": "#f2c94c",
+  "c2": "#b37b1e",
+  "c3": "#6fbf5e"
+ },
+ {
+  "no": "33",
+  "name": "鱼腥草",
+  "cost": 3,
+  "desc": "不攻击；释放时给【其余每个存活玩家】各 +1 层【鱼腥味】（下一回合起：非基石类植物的消耗 +1 种/层）",
+  "flavor": [
+   "闻过一次，记一辈子。"
+  ],
+  "shape": "grass",
+  "c1": "#7fd3c8",
+  "c2": "#3f8f8a",
+  "c3": "#e9fbff"
+ },
+ {
+  "no": "34",
+  "name": "火葫芦",
+  "cost": 3,
+  "desc": "综·削防1打一人；释放时给其余【所有人】各+1火种",
+  "flavor": [
+   "火种是它递给全场的礼物，没人想要。"
+  ],
+  "shape": "gourd",
+  "c1": "#ff9a4d",
+  "c2": "#c9402a",
+  "c3": "#ffd27a"
+ },
+ {
+  "no": "35",
+  "name": "火苗花",
+  "cost": 3,
+  "desc": "上·削防1打一人（天生无视木盾）；释放时给其余【所有人】各+1火种",
+  "flavor": [
+   "木盾最严厉的父亲"
+  ],
+  "shape": "flower",
+  "c1": "#ff8a3d",
+  "c2": "#c9402a",
+  "c3": "#ffe066"
+ },
+ {
+  "no": "37",
+  "name": "水滴草",
+  "cost": 3,
+  "desc": "连击2（每发削防1、伤害半条命）；释放时给自己+1水滴",
+  "flavor": [
+   "两发，每发半条命。它算得很清楚。"
+  ],
+  "shape": "grass",
+  "c1": "#6fc3f7",
+  "c2": "#2f6fb0",
+  "c3": "#d7f2ff"
+ },
+ {
+  "no": "41",
+  "name": "大菠萝",
+  "cost": 4,
+  "desc": "综·削防4（溅射已暂时隐藏，不参与对局）",
+  "flavor": [
+   "四耗种，削防 4。简历上只有这一行。"
+  ],
+  "shape": "pineapple",
+  "c1": "#f5b83d",
+  "c2": "#a86a16",
+  "c3": "#6fbf5e"
+ },
+ {
+  "no": "42",
+  "name": "核桃",
+  "cost": 4,
+  "desc": "综·削防1打一人；释放时获当局[不灭][超防]；攻击无视[番茄]（它的防御 + 它给的辅助防）；释放时给出者自己挂[弱血]（当局：每次受伤额外 0.5 条命）",
+  "flavor": [
+   "核桃只打高端局"
+  ],
+  "shape": "fruit",
+  "c1": "#c79a5b",
+  "c2": "#7c5a36",
+  "c3": "#e8c890"
+ },
+ {
+  "no": "45",
+  "name": "水蜜桃",
+  "cost": 4,
+  "desc": "治疗植物：释放时加半条命（不释放则不加）",
+  "flavor": [
+   "它不打架，它只负责让你还能打。"
+  ],
+  "shape": "fruit",
+  "c1": "#ffb3c1",
+  "c2": "#d96a84",
+  "c3": "#ffe4e9"
+ },
+ {
+  "no": "47",
+  "name": "过载喇叭花",
+  "cost": 4,
+  "desc": "电系：单体攻击削防3（带[闪电一击]→弹一条[闪电链]）；释放时自扣0.5条命",
+  "flavor": [
+   "过载有风险，超频需谨慎"
+  ],
+  "shape": "trumpet",
+  "c1": "#a98cf0",
+  "c2": "#5b3aa0",
+  "c3": "#ffd93d"
+ },
+ {
+  "no": "51",
+  "name": "西瓜",
+  "cost": 5,
+  "desc": "终极植物，直接无视木盾防御（上属性天生无视木）；（溅射已暂时隐藏，不参与对局）",
+  "flavor": [
+   "终极植物。它不需要解释自己。"
+  ],
+  "shape": "melon",
+  "c1": "#4fa85a",
+  "c2": "#1f6b3a",
+  "c3": "#ff6b6b"
+ },
+ {
+  "no": "52",
+  "name": "杨桃",
+  "cost": 5,
+  "desc": "终极植物：连击5（每发削防1，共削5），靠堆子弹硬破木盾；每造成一次伤害 +1 颗种子",
+  "flavor": [
+   "一发打不穿，那就打五发。"
+  ],
+  "shape": "star",
+  "c1": "#d9e05a",
+  "c2": "#8fa02f",
+  "c3": "#f5f2a0"
+ },
+ {
+  "no": "53",
+  "name": "大刀叶",
+  "cost": 5,
+  "desc": "刀叶类：消除【前段 0~5】的植物；可连切",
+  "flavor": [
+   "前段 0 到 5，一株不留。"
+  ],
+  "shape": "blades",
+  "c1": "#63c476",
+  "c2": "#2e7f46",
+  "c3": "#dff2d8"
+ },
+ {
+  "no": "57",
+  "name": "聚电蓝莓",
+  "cost": 5,
+  "desc": "电系核心：充能 X → 暴/防随分段变化；X∈[0,6] 无闪电一击，X≥7（奇）带[闪电一击]；可将[过载喇叭花][闪电草][猫尾草]勾为己用（勾人者决定其释放/目标…",
+  "flavor": [
+   "充到七，它才开始带电。"
+  ],
+  "shape": "berry",
+  "c1": "#5b76e6",
+  "c2": "#2f41a3",
+  "c3": "#9db2ff"
+ },
+ {
+  "no": "65",
+  "name": "冬虫夏草",
+  "cost": 6,
+  "desc": "噬魂类：暴6 大于目标防御才生效（不削防）；伤1回1（自己+1条命），并夺走目标 30% 的种子；无视水滴防御",
+  "flavor": [
+   "先算过不过门槛，再谈吃不吃。"
+  ],
+  "shape": "worm",
+  "c1": "#c9a26b",
+  "c2": "#7a5634",
+  "c3": "#8fd16b"
+ },
+ {
+  "no": "71",
+  "name": "金刚刀叶",
+  "cost": 7,
+  "desc": "刀叶类：消除【前段 6 之后】的植物；可连切；★目标若有【免切①】则切不动",
+  "flavor": [
+   "防 20，但防20不太可能"
+  ],
+  "shape": "blades",
+  "c1": "#c9d4e2",
+  "c2": "#7a8aa6",
+  "c3": "#ffffff"
+ },
+ {
+  "no": "72",
+  "name": "榴莲流星锤",
+  "cost": 7,
+  "desc": "刀类（非刀叶类）：对除【免切②】外的任意目标产生[废除]（= 消除）；★不可连切（连切是刀叶类的能力）",
+  "flavor": [
+   "我不是刀叶类。请尊重这一点。"
+  ],
+  "shape": "spiky",
+  "c1": "#c9c95a",
+  "c2": "#7a7a2f",
+  "c3": "#f0e68c"
+ },
+ {
+  "no": "74",
+  "name": "丝瓜",
+  "cost": 7,
+  "desc": "不攻击；释放时给【除自己外的存活玩家中、非队友的那些】各 +1 层【倍耗】（下一回合起：最低消耗 = 基础消耗 ×2/层…",
+  "flavor": [
+   "不针对队友，这条它写在脸上。",
+   "带它上桌，先把钱包缝上。",
+   "「不针对队友」这五个字，是它自己写的。"
+  ],
+  "shape": "gourd",
+  "c1": "#7fc45a",
+  "c2": "#3f7a35",
+  "c3": "#dff2c0"
+ },
+ {
+  "no": "75",
+  "name": "仙桃",
+  "cost": 7,
+  "desc": "治疗+状态：释放时+1条命，并获得【超防】本回合+下回合（普通暴击/穿透都打不穿；只有人参果的段爆发无视超防）",
+  "flavor": [
+   "一条命，两回合超防，外加一句「别碰我」。"
+  ],
+  "shape": "fruit",
+  "c1": "#ffc4cc",
+  "c2": "#e0708a",
+  "c3": "#ffe9d0"
+ },
+ {
+  "no": "76",
+  "name": "食人花",
+  "cost": 7,
+  "desc": "噬魂类：暴7 大于目标防御才生效（不削防）；伤1回1（自己+1条命），并夺走目标 70% 的种子；无视水滴防御；被木盾免疫",
+  "flavor": [
+   "暴 7 才够吃一口。它对此毫无耐心。"
+  ],
+  "shape": "flower",
+  "c1": "#e85a6b",
+  "c2": "#8f2a47",
+  "c3": "#fff3c9"
+ },
+ {
+  "no": "84",
+  "name": "免疫菇",
+  "cost": 8,
+  "desc": "释放时：自己 +0.5 条命，并获得[免疫]（当局＋下两局，共 3 回合）。[免疫] = 每个【回合最末】清掉自己与队友身上的[倍耗][鱼腥味]（本版只做这两项）。…",
+  "flavor": [
+   "它不清场，它清的是你身上的东西。"
+  ],
+  "shape": "mushroom",
+  "c1": "#8fd6e6",
+  "c2": "#3f8fa8",
+  "c3": "#e6fbff"
+ },
+ {
+  "no": "85",
+  "name": "玉米爆裂弹",
+  "cost": 8,
+  "desc": "群攻·伤1（[穿透]：无视防御）。只能打下列植物（在场的人默认全选、可逐个取消，全取消 = 空目标谁都不打）：古根地盾·草莓·聚电蓝莓·木耳·变身茄子·榴莲·梦境菇·丝瓜…",
+  "flavor": [
+   "没有防御，榴莲就是我的防御"
+  ],
+  "shape": "corn",
+  "c1": "#ffd93d",
+  "c2": "#c9931f",
+  "c3": "#fff3b0"
+ },
+ {
+  "no": "97",
+  "name": "闪电草",
+  "cost": 9,
+  "desc": "电系：单体攻击削防7（带[闪电一击]→弹链）；释放时获当局[超防]；【不灭】（强行释放，使用者也不能决定不释放）；★全场同时出现 2 个闪电草 → 触发[反馈湮灭]（触发者成[空]…",
+  "flavor": [
+   "它不能不释放。这不是它的选择，是它的设定。"
+  ],
+  "shape": "grass",
+  "c1": "#5ec46a",
+  "c2": "#2e7f46",
+  "c3": "#ffd93d"
+ },
+ {
+  "no": "103",
+  "name": "牛角菱",
+  "cost": 10,
+  "desc": "释放时【形态二选一】：(1) 攻击形态 = 散连击 2 次（打两个不同的人，每次伤1，暴 2、防 5）；(2) 勾取形态 = 勾走场上【两株同名植物】收为己用…",
+  "flavor": [
+   "这何尝不是一种ntr"
+  ],
+  "shape": "horn",
+  "c1": "#d9b36b",
+  "c2": "#8f6a35",
+  "c3": "#f4e6b8"
+ },
+ {
+  "no": "107",
+  "name": "番茄",
+  "cost": 10,
+  "desc": "不攻击；释放时选一个目标：给它 +9【辅助防 P₁】并与己连成队友（已是队友则只加防、不再连链）；『空目标』= 不连人、也不加任何辅助防；★场上恰好两个连通分图、且目标在对面那一支时…",
+  "flavor": [
+   "某飘零半生，未逢明主"
+  ],
+  "shape": "fruit",
+  "c1": "#ef5a4a",
+  "c2": "#a82f2a",
+  "c3": "#ffd9c2"
+ },
+ {
+  "no": "109",
+  "name": "火龙果",
+  "cost": 10,
+  "desc": "群攻·伤1（[穿透]：无视防御；[无视]超防）。只能打下列植物（在场的人默认全选、可逐个取消，全取消 = 空目标谁都不打）：种子·变身茄子·榴莲·龙眼树·巴豆·吸种藤·仙人掌·香蕉…",
+  "flavor": [
+   "群攻，但只点名单。",
+   "不在名单上的，连看都不看一眼。",
+   "自带两道免切，刀叶类只能干瞪眼。"
+  ],
+  "shape": "fruit",
+  "c1": "#f05a9a",
+  "c2": "#a82f6a",
+  "c3": "#8fd16b"
+ },
+ {
+  "no": "132",
+  "name": "岩浆番石榴",
+  "cost": 13,
+  "desc": "上·连击2（每发削防3，逐发分配）；释放成功即【消除场上所有[队友双锁]】（不可选：全场各自成队，番茄刚连上的也拆）；释放时给其余每个人各 +2 火种；自带[免切②]（只挡榴莲流星锤）",
+  "flavor": [
+   "让世界燃烧吧"
+  ],
+  "shape": "fruit",
+  "c1": "#ff7a2f",
+  "c2": "#a82f16",
+  "c3": "#ffd23f"
+ },
+ {
+  "no": "134",
+  "name": "猫尾草",
+  "cost": 13,
+  "desc": "电系：连击3发·每发削防5（带[闪电一击]）；释放时获当局[超防]；★目标只能是存活环上离自己最近的活人（不能自选）",
+  "flavor": [
+   "它只能打离自己最近的人。这不是歧视，是射程。"
+  ],
+  "shape": "cattail",
+  "c1": "#4fc4b0",
+  "c2": "#2f8a80",
+  "c3": "#ffd93d"
+ },
+ {
+  "no": "141",
+  "name": "石榴机枪",
+  "cost": 14,
+  "desc": "连击15（逐发分配目标，可集中可分散）：每发伤1条命、削防1（总削防15 = 防御15）；每【击杀】一个目标回 +0.5 条命（可叠加，没打死不给）；结算排噬魂之后、普通攻击之前",
+  "flavor": [
+   "十五发。别问它怎么装得下。"
+  ],
+  "shape": "multi",
+  "c1": "#e85a5a",
+  "c2": "#8f2a47",
+  "c3": "#ffd93d"
+ },
+ {
+  "no": "144",
+  "name": "龙舌兰",
+  "cost": 14,
+  "desc": "噬魂类·终极（有多少吞多少）：暴14 大于目标防御才生效（不削防）；目标丧失【全部生命】，自己获得其丧失的全部生命；并夺走目标的【全部种子】；无视水滴防御…",
+  "flavor": [
+   "吸溜~"
+  ],
+  "shape": "agave",
+  "c1": "#5fbfa8",
+  "c2": "#2f6f66",
+  "c3": "#d7f2e0"
+ },
+ {
+  "no": "151",
+  "name": "黑洞大王花",
+  "cost": 15,
+  "desc": "强制启动（不给不释放的选项）：结算最前一步对【除自己外全场】每株产生一次[毁灭]（无视[不灭]，但动不了[木盾][地质]的固有特性）；记被毁植物耗种总和为 m、存活人数为 n…",
+  "flavor": [
+   "不释放不是选项。它连问都不问。"
+  ],
+  "shape": "darkflower",
+  "c1": "#7a4a9a",
+  "c2": "#2a1a3a",
+  "c3": "#ff5a6b"
+ },
+ {
+  "no": "161",
+  "name": "生命之花",
+  "cost": 16,
+  "desc": "释放时【二选一】：(1) 自己 +3 条命；(2) 施加[复活] —— 让一个【非本回合】死亡的人重新入场，他恢复后与你连成队友…",
+  "flavor": [
+   "复活吧！！我的……"
+  ],
+  "shape": "flower",
+  "c1": "#ffe066",
+  "c2": "#c9931f",
+  "c3": "#f4fff0"
+ },
+ {
+  "no": "163",
+  "name": "火西瓜",
+  "cost": 16,
+  "desc": "群攻（可选，默认全选）·伤1；[不破防]：暴20 当门槛、不减防。释放成功即全场除自己 −10 防、各 +2 火种（都不可选，队友也吃）；被刀类废除则火种改 +3、且不烧废除者",
+  "flavor": [
+   "艺术，就是爆炸",
+   "迎接你们的王"
+  ],
+  "shape": "melon",
+  "c1": "#ff7a3d",
+  "c2": "#a82f16",
+  "c3": "#ffe066"
+ }
+];
+
+
+/* ---------------------------------------------------------------- 伏特镇 */
+function buildTown(){
+  const W=30, H=24;
+  const tiles=new Array(W*H), solid=new Uint8Array(W*H);
+  const rnd=mulberry32(20261228);
+  const idx=(x,y)=>y*W+x;
+  const set=(x,y,t,v)=>{
+    if(x<1||y<1||x>=W-1||y>=H-1) return;
+    tiles[idx(x,y)]={t, v:(v!==undefined?v:(rnd()<0.4?1:0))};
+  };
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++) tiles[idx(x,y)]={t:'grass', v:(rnd()<0.4?1:0)};
+  for(let x=0;x<W;x++){ tiles[idx(x,0)]={t:'tree',v:0}; tiles[idx(x,H-1)]={t:'tree',v:1}; }
+  for(let y=0;y<H;y++){ tiles[idx(0,y)]={t:'tree',v:0}; tiles[idx(W-1,y)]={t:'tree',v:1}; }
+
+  // 树丛
+  function grove(x0,y0,x1,y1,density){
+    for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++) if(rnd()<density) set(x,y,'tree');
+  }
+  grove(2,2,6,5,.65);
+  grove(20,2,26,8,.62);
+  grove(22,18,27,22,.5);
+  grove(2,19,6,22,.4);
+
+  // 池塘
+  for(let y=11;y<=15;y++) for(let x=2;x<=6;x++){
+    const corner=(x===2||x===6)&&(y===11||y===15);
+    if(!corner) set(x,y,'water',(x+y)%2===0?1:0);
+  }
+  for(let y=10;y<=16;y++) for(let x=1;x<=7;x++){
+    if(tiles[idx(x,y)].t==='water') continue;
+    let near=false;
+    for(const d of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const xx=x+d[0], yy=y+d[1];
+      if(xx>=0&&yy>=0&&xx<W&&yy<H&&tiles[idx(xx,yy)].t==='water') near=true;
+    }
+    if(near) set(x,y,'sand');
+  }
+
+  // 花田
+  for(let y=10;y<=17;y++) for(let x=20;x<=26;x++)
+    if(tiles[idx(x,y)].t==='grass'&&rnd()<.44) set(x,y,'flower',rnd()<.5?0:1);
+  for(let y=17;y<=21;y++) for(let x=3;x<=7;x++)
+    if(tiles[idx(x,y)].t==='grass'&&rnd()<.38) set(x,y,'flower',rnd()<.5?0:1);
+
+  // 广场与道路
+  for(let y=10;y<=13;y++) for(let x=8;x<=17;x++) set(x,y,'path', rnd()<.4?1:0);
+  for(let y=14;y<=21;y++) for(let x=11;x<=14;x++) set(x,y,'path', rnd()<.4?1:0);
+  // 东侧小路：通往植物雕塑园（走到最东端出口即切换地图）
+  for(let x=18;x<=28;x++) set(x,12,'path', x%2);
+  tiles[idx(29,12)]={t:'path', v:1};
+
+  // 道馆建筑（10×8 格）
+  for(let y=2;y<=9;y++) for(let x=8;x<=17;x++) set(x,y,'building');
+  set(12,9,'door'); set(13,9,'door');
+
+  // 物件
+  set(10,14,'sign'); set(7,9,'lamp'); set(18,9,'lamp');
+  set(26,11,'sign'); set(23,11,'lamp'); set(23,13,'lamp');
+
+  // 清出 NPC 站位
+  set(9,15,'grass'); set(21,14,'grass'); set(16,11,'path',0);
+
+  // 碰撞
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const t=tiles[idx(x,y)].t;
+    solid[idx(x,y)] = (t==='tree'||t==='water'||t==='building'||t==='sign'||t==='lamp'||t==='door')?1:0;
+  }
+
+  // 预渲染底图
+  const base=mkCanvas(W*TILE,H*TILE), ctx=base.getContext('2d');
+  ctx.imageSmoothingEnabled=false;
+  const trnd=mulberry32(777);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const c=tiles[idx(x,y)], px=x*TILE, py=y*TILE;
+    if(c.t==='grass') paintGrass(ctx,px,py,c.v,trnd);
+    else if(c.t==='flower') paintFlower(ctx,px,py,c.v,trnd);
+    else if(c.t==='path') paintPath(ctx,px,py,c.v,trnd);
+    else if(c.t==='sand') paintSand(ctx,px,py,trnd);
+    else if(c.t==='water') paintWater(ctx,px,py,c.v,trnd);
+    else if(c.t==='tree') paintTree(ctx,px,py,c.v,trnd);
+    else if(c.t==='sign') paintSign(ctx,px,py);
+    else if(c.t==='lamp') paintLamp(ctx,px,py);
+    else if(c.t==='door') paintGrass(ctx,px,py,0,trnd);
+  }
+  // 小路描边
+  const isGroundPath=(xx,yy)=>{
+    if(xx<0||yy<0||xx>=W||yy>=H) return false;
+    const tt=tiles[idx(xx,yy)].t;
+    return tt==='path'||tt==='door';
+  };
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    if(tiles[idx(x,y)].t!=='path') continue;
+    const px=x*TILE, py=y*TILE;
+    if(!isGroundPath(x,y-1)) F(ctx,px,py,16,2,'#c9ae74');
+    if(!isGroundPath(x,y+1)) F(ctx,px,py+14,16,2,'#c9ae74');
+    if(!isGroundPath(x-1,y)) F(ctx,px,py,2,16,'#c9ae74');
+    if(!isGroundPath(x+1,y)) F(ctx,px+14,py,2,16,'#c9ae74');
+  }
+  drawGymExterior(ctx, 8*TILE, 2*TILE);
+
+  // 水面列表（动态波光）
+  const water=[];
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(tiles[idx(x,y)].t==='water') water.push({x,y});
+
+  return {w:W,h:H,tiles,solid,base,water};
+}
+
+/* ---------------------------------------------------------------- 电系道馆室内（20×15，正好一屏） */
+function buildGym(){
+  const W=20, H=15;
+  const tiles=new Array(W*H), solid=new Uint8Array(W*H);
+  const idx=(x,y)=>y*W+x;
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    let t='floor';
+    if(y<=2||x===0||x===19||y===14) t='wall';
+    if(y>=3&&y<=4&&x>=8&&x<=12) t='podium';
+    if(y===8&&(x===3||x===7||x===12||x===16)) t='pedestal';
+    if(x===3&&y===11) t='plaque';
+    if((x===9||x===10)&&y===13) t='mat';
+    tiles[idx(x,y)]={t};
+  }
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const t=tiles[idx(x,y)].t;
+    solid[idx(x,y)]=(t==='wall'||t==='podium'||t==='pedestal'||t==='plaque')?1:0;
+  }
+
+  const base=mkCanvas(320,240), ctx=base.getContext('2d');
+  ctx.imageSmoothingEnabled=false;
+  const r=(x,y,w,h,c)=>F(ctx,x,y,w,h,c);
+
+  // 地板
+  for(let ty=3; ty<14; ty++) for(let tx=1; tx<19; tx++){
+    const px=tx*16, py=ty*16;
+    const chk=(tx+ty)%2===0;
+    r(px,py,16,16, chk?'#2b4f83':'#274878');
+    r(px,py,16,1,'#1f3a63'); r(px,py,1,16,'#1f3a63');
+    r(px+1,py+1,1,1,'#3f67a1');
+    if(tx%4===0&&ty%3===0) r(px+13,py+13,2,2,'#ffd23f');
+  }
+  // 地板中央闪电徽记
+  const cx=160, cy=168;
+  ctx.strokeStyle='#3f67a1'; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(cx,cy,34,0,Math.PI*2); ctx.stroke();
+  ctx.strokeStyle='#ffd23f'; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(cx,cy,29,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle='rgba(255,210,63,.28)';
+  ctx.beginPath();
+  ctx.moveTo(cx+6,cy-20); ctx.lineTo(cx-12,cy+3); ctx.lineTo(cx-1,cy+3);
+  ctx.lineTo(cx-7,cy+21); ctx.lineTo(cx+14,cy-3); ctx.lineTo(cx+2,cy-3);
+  ctx.closePath(); ctx.fill();
+
+  // 后墙 / 侧墙 / 底墙
+  r(0,0,320,48,'#182644');
+  for(let xx=0; xx<320; xx+=16) r(xx,0,1,48,'#20335a');
+  r(0,0,320,6,'#0f1830'); r(0,6,320,2,'#ffd23f'); r(0,8,320,1,'#8f6c1c');
+  r(0,48,16,192,'#1a2a4a'); r(304,48,16,192,'#1a2a4a');
+  r(0,224,320,16,'#16233f');
+  for(let yy=48; yy<224; yy+=16){ r(0,yy,16,1,'#22355c'); r(304,yy,16,1,'#22355c'); }
+  for(let yy=70; yy<200; yy+=44){ r(4,yy,8,10,'#ffd23f'); r(6,yy+2,4,6,'#fff3b0'); r(308,yy,8,10,'#ffd23f'); r(310,yy+2,4,6,'#fff3b0'); }
+
+  // 后墙挂旗（闪电旗）
+  [48,240].forEach(x=>{
+    ctx.fillStyle='#2f4d8a';
+    ctx.beginPath(); ctx.moveTo(x,10); ctx.lineTo(x+32,10); ctx.lineTo(x+32,50); ctx.lineTo(x+16,42); ctx.lineTo(x,50); ctx.closePath(); ctx.fill();
+    r(x,10,32,2,'#4467ad'); r(x,10,2,38,'#4467ad'); r(x+30,10,2,38,'#22355c');
+    ctx.fillStyle='#ffd23f';
+    ctx.beginPath();
+    ctx.moveTo(x+18,16); ctx.lineTo(x+9,30); ctx.lineTo(x+15,30); ctx.lineTo(x+12,40); ctx.lineTo(x+23,25); ctx.lineTo(x+16,25);
+    ctx.closePath(); ctx.fill();
+  });
+  // 后墙两盏圆灯
+  [112,208].forEach(x=>{ r(x-8,20,16,4,'#3a2312'); r(x-6,22,12,12,'#ffd23f'); r(x-3,24,6,6,'#fff3b0'); });
+
+  // 高台
+  r(128,48,80,32,'#3b5e9d');
+  r(128,48,80,3,'#ffd23f'); r(128,51,80,1,'#1f3a63');
+  r(128,77,80,3,'#22355c');
+  for(let xx=136; xx<208; xx+=16) r(xx,54,1,22,'#2c4a82');
+  r(158,50,20,4,'#c93b4b'); r(160,51,16,1,'#ffd23f'); // 高台红毯
+
+  // 入口地垫（触发离馆）
+  r(144,208,32,16,'#ffd23f'); r(144,208,32,2,'#ffe89a'); r(144,222,32,2,'#c9931f');
+  for(let xx=148; xx<176; xx+=8) r(xx,212,4,8,'#2f4d8a');
+  // 底墙门洞
+  r(144,224,32,16,'#0e1628'); r(144,224,32,2,'#2f4d8a');
+  r(152,226,16,12,'#3f67a1'); r(158,228,4,10,'#ffd23f');
+
+  // 告示牌
+  r(48+3,176+6,10,10,'#9aa8c0'); r(48+3,176+6,10,2,'#c5d0e2'); r(48+1,176+13,14,3,'#647490');
+  r(51,179,4,4,'#ffd23f'); r(53,178,1,6,'#ffd23f');
+
+  // 台座 + 植物
+  Object.values(PEDESTALS).forEach(p=>{
+    const x=p.tx*16, y=8*16;
+    r(x+3,y+7,10,8,'#b8c4d6'); r(x+3,y+7,10,2,'#dbe4f0'); r(x+1,y+13,14,3,'#7a8aa6'); r(x+1,y+13,14,1,'#5f6f8c');
+    r(x+5,y+10,2,4,'#92a4c0');
+    p.draw(ctx, x, 120);
+  });
+
+  return {w:W,h:H,tiles,solid,base};
+}
+
+/* ---------------------------------------------------------------- 植物雕塑园（30×24，6 排 × 7 列共 42 尊石像） */
+function buildGarden(){
+  const W=30, H=24;
+  const tiles=new Array(W*H), solid=new Uint8Array(W*H);
+  const rnd=mulberry32(20261229);
+  const idx=(x,y)=>y*W+x;
+  const set=(x,y,t,v)=>{
+    if(x<1||y<1||x>=W-1||y>=H-1) return;
+    tiles[idx(x,y)]={t, v:(v!==undefined?v:(rnd()<0.4?1:0))};
+  };
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++) tiles[idx(x,y)]={t:'lawn', v:(rnd()<0.4?1:0)};
+  // 边界树墙
+  for(let x=0;x<W;x++){ tiles[idx(x,0)]={t:'tree',v:0}; tiles[idx(x,1)]={t:'tree',v:1}; tiles[idx(x,H-1)]={t:'tree',v:1}; }
+  for(let y=0;y<H;y++){ tiles[idx(0,y)]={t:'tree',v:0}; tiles[idx(W-1,y)]={t:'tree',v:1}; }
+  // 中央大道 + 每排石像前的观景道
+  for(const y of [5,8,11,14,17,20]) for(let x=2;x<=27;x++) set(x,y,'gpath', rnd()<.4?1:0);
+  for(let y=2;y<=22;y++) for(let x=14;x<=15;x++) set(x,y,'gpath', rnd()<.4?1:0);
+  // 花圃点缀
+  for(let y=2;y<=22;y++) for(let x=1;x<=28;x++){
+    if(tiles[idx(x,y)].t==='lawn' && rnd()<.13) set(x,y,'flower', rnd()<.5?0:1);
+  }
+  // 42 尊植物石像：按图鉴编号 6 排 × 7 列
+  const statues=[];
+  const xs=[4,7,10,13,16,19,22], ys=[4,7,10,13,16,19];
+  for(let i=0;i<PLANT_STATUES.length;i++){
+    const tx=xs[i%7], ty=ys[(i/7)|0];
+    tiles[idx(tx,ty)]={t:'statue', idx:i};
+    statues.push({...PLANT_STATUES[i], idx:i, tx, ty});
+  }
+  // 物件
+  set(3,2,'lamp'); set(26,2,'lamp'); set(3,22,'lamp'); set(26,22,'lamp');
+  set(12,21,'sign');
+  // 入口地垫（踩上去回伏特镇）
+  set(14,22,'mat'); set(15,22,'mat');
+  tiles[idx(14,23)]={t:'gpath',v:0}; tiles[idx(15,23)]={t:'gpath',v:1};
+
+  // 碰撞
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const t=tiles[idx(x,y)].t;
+    solid[idx(x,y)]=(t==='tree'||t==='sign'||t==='lamp'||t==='statue')?1:0;
+  }
+
+  // 预渲染底图
+  const base=mkCanvas(W*TILE,H*TILE), ctx=base.getContext('2d');
+  ctx.imageSmoothingEnabled=false;
+  const trnd=mulberry32(888);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const c=tiles[idx(x,y)], px=x*TILE, py=y*TILE;
+    if(c.t==='lawn'||c.t==='statue') paintGardenLawn(ctx,px,py,c.v,trnd);
+    else if(c.t==='flower') paintGardenFlower(ctx,px,py,c.v,trnd);
+    else if(c.t==='gpath') paintGardenPath(ctx,px,py,c.v,trnd);
+    else if(c.t==='mat') paintGardenPath(ctx,px,py,1,trnd);
+    else if(c.t==='tree') paintTree(ctx,px,py,c.v,trnd);
+    else if(c.t==='sign'){
+      paintGardenLawn(ctx,px,py,0,trnd);
+      F(ctx,px+7,py+9,2,7,'#7a5634');
+      F(ctx,px+2,py+2,12,9,'#c99555'); F(ctx,px+2,py+2,12,1,'#e6b97a'); F(ctx,px+2,py+10,12,1,'#96693a');
+      F(ctx,px+4,py+4,8,1,'#7c5a36'); F(ctx,px+4,py+6,6,1,'#7c5a36'); F(ctx,px+4,py+8,7,1,'#7c5a36');
+    }
+    else if(c.t==='lamp') paintLamp(ctx,px,py);
+  }
+  // 入口地垫花纹
+  for(const mx of [14,15]){
+    const px=mx*16, py=22*16;
+    F(ctx,px,py,16,16,'#e0bd52');
+    F(ctx,px,py,16,2,'#f5df8e'); F(ctx,px,py+14,16,2,'#a9892f');
+    if(mx===14){ F(ctx,px+6,py+4,4,8,'#2e7f46'); F(ctx,px+10,py+7,2,2,'#2e7f46'); F(ctx,px+8,py+6,3,1,'#2e7f46'); }
+    else { F(ctx,px+6,py+4,4,8,'#2e7f46'); F(ctx,px+4,py+7,2,2,'#2e7f46'); }
+  }
+  // 顶部石匾
+  const bx=176, by=5;
+  F(ctx,bx,by,128,22,'#1f3b2c'); F(ctx,bx+2,by+2,124,18,'#2f5c43');
+  F(ctx,bx,by,128,2,'#e8b94f'); F(ctx,bx,by+20,128,2,'#e8b94f');
+  F(ctx,bx+4,by+4,120,1,'#4f8060');
+  ctx.fillStyle='#ffe9a8'; ctx.font='bold 12px "SimSun","宋体",serif';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('植物雕塑园', 240, by+11);
+  ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+
+  return {w:W,h:H,tiles,solid,base,statues};
+}
+
+MAPS.town = buildTown();
+MAPS.gym  = buildGym();
+MAPS.garden = buildGarden();
+
+/* ==========================================================================
+   左上角小地图
+   ========================================================================== */
+const MM_W=60, MM_H=48, MM_S=2;
+const MM_NAMES={town:'伏特镇', gym:'电系道馆', garden:'植物雕塑园'};
+const MM_PAL={
+  town:{grass:'#63a55a',flower:'#7bc06a',path:'#e6d3a0',sand:'#d9c085',water:'#4a93de',tree:'#2c6f43',building:'#7b90c4',door:'#ffd23f',sign:'#c99555',lamp:'#c9b25a'},
+  gym:{wall:'#16243f',floor:'#2f568f',podium:'#466aa8',pedestal:'#c7d2e2',plaque:'#ffd23f',mat:'#ffd23f'},
+  garden:{lawn:'#a7cc95',flower:'#bfdca8',gpath:'#e4dcc9',mat:'#e0bd52',tree:'#2c6f43',statue:'#f29bb6',sign:'#c99555',lamp:'#c9b25a'},
+};
+const mmCache={};
+function mmBase(mapName){
+  if(mmCache[mapName]) return mmCache[mapName];
+  const m=MAPS[mapName];
+  const c=mkCanvas(MM_W,MM_H), x=c.getContext('2d');
+  x.imageSmoothingEnabled=false;
+  x.fillStyle='#0b1322'; x.fillRect(0,0,MM_W,MM_H);
+  const ox=Math.floor((MM_W-m.w*MM_S)/2), oy=Math.floor((MM_H-m.h*MM_S)/2);
+  const pal=MM_PAL[mapName]||{};
+  for(let ty=0;ty<m.h;ty++) for(let tx=0;tx<m.w;tx++){
+    const tt=m.tiles[ty*m.w+tx].t;
+    const col=pal[tt] || (mapName==='gym' ? '#2f568f' : (mapName==='garden' ? '#a7cc95' : '#63a55a'));
+    x.fillStyle=col;
+    x.fillRect(ox+tx*MM_S, oy+ty*MM_S, MM_S, MM_S);
+  }
+  // 镇东出口标记
+  if(mapName==='town'){ x.fillStyle='#ffd23f'; x.fillRect(ox+29*MM_S, oy+12*MM_S, MM_S, MM_S); }
+  mmCache[mapName]={c,ox,oy};
+  return mmCache[mapName];
+}
+function drawMinimap(){
+  if(!el.mmCtx) return;
+  const m=MAPS[G.map]; if(!m) return;
+  if(el.mmTitle) el.mmTitle.textContent=MM_NAMES[G.map]||'';
+  const b=mmBase(G.map);
+  const x=el.mmCtx;
+  x.imageSmoothingEnabled=false;
+  x.clearRect(0,0,MM_W,MM_H);
+  x.drawImage(b.c,0,0);
+  // NPC 标记（黄点）
+  for(const n of (NPCS[G.map]||[])){
+    const nx=b.ox+n.tx*MM_S, ny=b.oy+n.ty*MM_S;
+    F(x,nx-1,ny-1,4,4,'#0b1322'); F(x,nx,ny,2,2,'#ffe066');
+  }
+  // 玩家标记（红白闪烁）
+  const px=(P.moving?lerp(P.fx,P.dx,P.mt):P.tx)*MM_S;
+  const py=(P.moving?lerp(P.fy,P.dy,P.mt):P.ty)*MM_S;
+  const cx=Math.round(b.ox+px+MM_S/2), cy=Math.round(b.oy+py+MM_S/2);
+  F(x,cx-2,cy-2,5,5,'#0b1322');
+  const blink=(Math.floor(G.time*3)%2===0);
+  F(x,cx-1,cy-1,3,3, blink?'#ff5a5a':'#fff3c4');
+}
+
+/* ==========================================================================
+   游戏状态
+   ========================================================================== */
+const G = {
+  state:'play',            // play | dialog | fade
+  map:'town',
+  time:0,
+  fade:1, fadeDir:-1,
+  pending:null,
+  pendingFrom:null,
+  flags:{intro:false, researcher:false, kid:false, guide:false, entered:false, leader:false},
+  seenPed:{},
+  seenStatue:{},
+  sparks:[],
+  sparkAcc:0,
+  faceTarget:null,
+  justWarped:0,
+};
+const P = {tx:12, ty:15, fx:12, fy:15, dx:12, dy:15, dir:'up', moving:false, mt:0, step:0};
+
+const DIRV = {up:{x:0,y:-1}, down:{x:0,y:1}, left:{x:-1,y:0}, right:{x:1,y:0}};
+
+function tileAt(tx,ty){
+  const m=MAPS[G.map];
+  if(tx<0||ty<0||tx>=m.w||ty>=m.h) return null;
+  return m.tiles[ty*m.w+tx];
+}
+function npcAt(map,tx,ty){
+  for(const n of NPCS[map]) if(n.tx===tx&&n.ty===ty) return n;
+  return null;
+}
+function canWalk(tx,ty){
+  const m=MAPS[G.map];
+  if(tx<0||ty<0||tx>=m.w||ty>=m.h) return false;
+  const i=ty*m.w+tx, t=m.tiles[i];
+  if(m.solid[i]){
+    if(G.map==='town' && t.t==='door'){ /* 道馆大门一直敞开，随时能进 */ }
+    else return false;
+  }
+  if(npcAt(G.map,tx,ty)) return false;
+  return true;
+}
+function setPlayer(tx,ty,dir){
+  P.tx=tx; P.ty=ty; P.fx=tx; P.fy=ty; P.dx=tx; P.dy=ty;
+  P.dir=dir||'down'; P.moving=false; P.mt=0; P.step=0;
+  G.justWarped=0.35;
+}
+function playerPixel(){
+  if(!P.moving) return {x:P.tx*16+8, y:P.ty*16+15};
+  const t=P.mt;
+  return {x:lerp(P.fx*16+8, P.dx*16+8, t), y:lerp(P.fy*16+15, P.dy*16+15, t)};
+}
+function pedCount(){ return Object.keys(G.seenPed).length; }
+
+/* ==========================================================================
+   对话系统
+   ========================================================================== */
+const D = {active:false, lines:[], idx:0, chars:0, len:0, full:false, cb:null};
+const el = {
+  dialog: document.getElementById('dialog'),
+  dName: document.getElementById('d-name'),
+  dText: document.getElementById('d-text'),
+  dArrow: document.getElementById('d-arrow'),
+  dSkip: document.getElementById('d-skip'),
+  hint: document.getElementById('hint'),
+  worldTag: document.getElementById('worldTag'),
+  quests: document.getElementById('quests'),
+  qHead: document.getElementById('q-head'),
+  qLabel: document.getElementById('q-label'),
+  qArrow: document.getElementById('q-arrow'),
+  qlist: document.getElementById('q-list'),
+  banner: document.getElementById('banner'),
+  toast: document.getElementById('toast'),
+  frameWrap: document.getElementById('frameWrap'),
+  frame: document.getElementById('frame'),
+  touch: document.getElementById('touch'),
+  mmTitle: document.getElementById('mm-title'),
+  mmCtx: document.getElementById('mm-canvas').getContext('2d'),
+};
+
+function startDialog(lines, cb){
+  D.active=true; D.lines=lines; D.idx=0; D.cb=cb||null;
+  G.state='dialog';
+  el.dialog.classList.add('show');
+  el.hint.classList.remove('show');
+  renderDialogLine();
+}
+function renderDialogLine(){
+  const ln=D.lines[D.idx];
+  el.dName.textContent=ln.name||'';
+  D.len=ln.text.length; D.chars=0; D.full=false;
+  el.dText.textContent='';
+  el.dArrow.style.display='none';
+  D.lastShown=-1;
+}
+function advanceDialog(){
+  if(!D.active) return;
+  if(!D.full){
+    D.chars=D.len; D.full=true;
+    el.dText.textContent=D.lines[D.idx].text;
+    el.dArrow.style.display='block';
+    return;
+  }
+  D.idx++;
+  if(D.idx>=D.lines.length){
+    finishDialog();
+  } else {
+    renderDialogLine();
+  }
+}
+/* 收尾当前整段对话：关闭框 + 执行回调（正常翻完 / 强制跳过共用） */
+function finishDialog(){
+  if(!D.active) return;
+  D.active=false;
+  el.dialog.classList.remove('show');
+  G.state='play';
+  el.dArrow.style.display='none';
+  const cb=D.cb; D.cb=null;
+  if(cb) cb();
+}
+/* 强制跳过：整段对话立刻结束，效果照常结算（Enter / 跳过按钮） */
+function forceSkipDialog(){
+  if(!D.active) return;
+  finishDialog();
+}
+
+let bannerTimer=null;
+function showBanner(sub,main){
+  el.banner.querySelector('.b-sub').textContent=sub;
+  el.banner.querySelector('.b-main').textContent=main;
+  el.banner.classList.add('show');
+  clearTimeout(bannerTimer);
+  bannerTimer=setTimeout(()=>el.banner.classList.remove('show'), 2300);
+}
+let toastTimer=null;
+function toast(msg){
+  el.toast.textContent=msg;
+  el.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>el.toast.classList.remove('show'), 2800);
+}
+
+/* ==========================================================================
+   任务面板
+   ========================================================================== */
+function refreshQuests(){
+  const f=G.flags, ped=pedCount();
+  const items=[
+    {done: f.researcher&&f.kid, text:`打听道馆消息 ${(f.researcher?1:0)+(f.kid?1:0)}/2`},
+    {done: f.guide,             text:'和见习生谈谈'},
+    {done: f.entered,           text:'进入电系道馆'},
+    {done: ped>=4,              text:`看电系植物 ${ped}/4`},
+    {done: f.leader,            text:'挑战馆主·雷藤'},
+  ];
+  const allDone = items.every(i=>i.done);
+  el.qLabel.textContent = allDone ? '◆ 任务完成' : '◆ 探索任务';
+  el.qlist.innerHTML = items.map(it=>{
+    const cls = it.done ? 'done' : '';
+    return `<li class="${cls}"><span class="mark">${it.done?'■':'□'}</span><span class="txt">${it.text}</span></li>`;
+  }).join('');
+}
+
+/* 任务栏收起 / 展开（点标题切换；收起后只剩一行标题） */
+function toggleQuests(){
+  const collapsed = el.quests.classList.toggle('collapsed');
+  el.qArrow.textContent = collapsed ? '▸' : '▾';
+}
+if(el.qHead){
+  el.qHead.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); toggleQuests(); });
+  el.qHead.addEventListener('pointerdown', e=>{ e.stopPropagation(); });
+}
+
+/* ==========================================================================
+   互动 / 剧情
+   ========================================================================== */
+function getInteractable(tx,ty){
+  const n=npcAt(G.map,tx,ty);
+  if(n) return {type:'npc', npc:n};
+  const t=tileAt(tx,ty);
+  if(!t) return null;
+  if(G.map==='town'){
+    if(t.t==='door') return {type:'door'};
+    if(t.t==='sign') return {type:'sign', tx, ty};
+  } else if(G.map==='gym'){
+    if(t.t==='pedestal'){
+      for(const p of Object.values(PEDESTALS)) if(p.tx===tx) return {type:'pedestal', ped:p};
+    }
+    if(t.t==='plaque') return {type:'plaque'};
+  } else if(G.map==='garden'){
+    if(t.t==='statue' && MAPS.garden.statues[t.idx]) return {type:'statue', statue:MAPS.garden.statues[t.idx]};
+    if(t.t==='sign') return {type:'gardensign'};
+  }
+  return null;
+}
+
+function faceNPC(n){
+  const ddx=P.tx-n.tx, ddy=P.ty-n.ty;
+  if(Math.abs(ddx)>Math.abs(ddy)) n.dir = ddx<0 ? 'right' : 'left';
+  else n.dir = ddy<0 ? 'up' : 'down';
+}
+
+function talkNPC(n){
+  faceNPC(n);
+  const name=n.name;
+  if(n.id==='researcher'){
+    if(!G.flags.researcher){
+      startDialog([
+        {name, text:'哦？你是冲着电系道馆来的吧。'},
+        {name, text:'对局前，每株植物都要用「种子」召唤。耗种越多的植物，通常越厉害。'},
+        {name, text:'馆主只派电系植物——过载喇叭花、聚电蓝莓、闪电草，还有猫尾草。'},
+        {name, text:'镇上还有别人也了解道馆，不妨去问问；想直接进馆看看也行。'},
+      ], ()=>{ G.flags.researcher=true; refreshQuests(); toast('获得情报 · 电系四株'); });
+    } else {
+      startDialog([{name, text:'电系四株各有脾性。等你的卡组准备好，就去挑战馆主吧。'}]);
+    }
+    return;
+  }
+  if(n.id==='kid'){
+    if(!G.flags.kid){
+      startDialog([
+        {name, text:'你也要挑战道馆吗？我可看过馆主的每一场比试！'},
+        {name, text:'他的猫尾草会连击 3 下，每一下都带电！'},
+        {name, text:'还有闪电草——场上一共出现两株，就会「反馈湮灭」！'},
+        {name, text:'唔……要是我攒够种子，我也想养一株聚电蓝莓。'},
+      ], ()=>{ G.flags.kid=true; refreshQuests(); toast('获得情报 · 猫尾草与闪电草'); });
+    } else {
+      startDialog([{name, text:'道馆就在上面，大门一直开着，随时可以进去看看。'}]);
+    }
+    return;
+  }
+  if(n.id==='apprentice'){
+    if(!G.flags.guide){
+      startDialog([
+        {name, text:'欢迎来到电系道馆！我是这里的见习生。'},
+        {name, text:'正厅里陈列着四株电系植物，走近台座按 E 就能查看；馆主就在正前方的高台上。'},
+        {name, text:'怎么逛都行，想直接去找馆主挑战也可以。'},
+      ], ()=>{ G.flags.guide=true; refreshQuests(); toast('见习生为你指了路'); });
+    } else {
+      startDialog([{name, text:'馆主就在正厅的高台上，随时可以去找他。'}]);
+    }
+    return;
+  }
+  if(n.id==='scholar'){
+    startDialog([
+      {name, text:'欢迎来到电系道馆！'},
+      {name, text:'正厅里陈列着四株电系植物：过载喇叭花、聚电蓝莓、闪电草、猫尾草。'},
+      {name, text:'走近台座按 E 就能查看它们的资料。馆长就在正前方的高台上。'},
+    ]);
+    return;
+  }
+  if(n.id==='gardener'){
+    const seen=statueSeenCount();
+    if(!G.flags.gardener){
+      startDialog([
+        {name, text:'欢迎来到植物雕塑园——这里把图鉴上的 42 株植物都雕成了石像。'},
+        {name, text:'6 排、每排 7 尊，按图鉴编号从左上往右下排。站到石像前按 E，就能读它的图鉴。'},
+        {name, text:`已经看过 ${seen}/42 尊了，慢慢逛吧。出口在正下方。`},
+      ], ()=>{ G.flags.gardener=true; });
+    } else {
+      startDialog([{name, text:`已经看过 ${seen}/42 尊了。想回去就踩正下方的金色地垫。`}]);
+    }
+    return;
+  }
+  if(n.id==='leader'){
+    if(!G.flags.leader){
+      const intro = pedCount()<4
+        ? [
+            {name, text:'……新人？我是伏特镇电系道馆的馆主，雷藤。'},
+            {name, text:`正厅里陈列着我的四株电系伙伴，去看看很有帮助（已查看 ${pedCount()}/4）——当然，不看也拦不住你挑战。`},
+          ]
+        : [
+            {name, text:'看清了？那就好——电系的脾性，都在它们身上。'},
+            {name, text:'我是伏特镇电系道馆的馆主，雷藤。'},
+          ];
+      startDialog([
+        ...intro,
+        {name, text:'按道馆的规矩，得跟我真打一场才算过关。我只派电系植物——今天先让「初级人机」陪你练练手。'},
+        {name, text:'来吧，拿出你的卡组！'},
+      ], ()=>{
+        G.flags.leader=true; refreshQuests();
+        toast('★ 道馆挑战开始！');
+        for(let i=0;i<26;i++) spawnSpark(168+(Math.random()-0.5)*60, 70+Math.random()*20, (Math.random()-0.5)*40, -30-Math.random()*30, 1, '#ffe066', 1.0);
+        startBattle();
+      });
+    } else {
+      startDialog([
+        {name, text:'想再打一场？好啊——我照样只派电系植物。'},
+      ], ()=>{ startBattle(); });
+    }
+    return;
+  }
+}
+
+/* ==========================================================================
+   真实对战入口：把原版 webui 对局页（你 vs 内置初级人机）盖在大世界上
+   —— 由同目录 start_demo.py 起的本地服务提供 POST /api/challenge；
+      页面被单独发布到线上时没有这个接口 → 落入离线提示对话。
+   ========================================================================== */
+async function startBattle(){
+  if(G.state==='battle') return;
+  G.state='battle';
+  const layer=document.getElementById('battleLayer');
+  const frame=document.getElementById('battleFrame');
+  const loading=document.getElementById('battleLoading');
+  frame.src='about:blank';
+  loading.textContent='正在连接对战引擎（首次约 5 秒）…';
+  layer.classList.remove('hidden');
+  layer.classList.remove('ready');
+  let url=null;
+  try{
+    const r=await fetch('./api/challenge', {method:'POST'});
+    if(r.ok){
+      const j=await r.json();
+      if(j && j.ok && j.url) url=j.url;
+    }
+  }catch(e){ /* 离线 / 单独打开时没有这个接口 */ }
+  if(!url){
+    layer.classList.add('hidden');
+    G.state='play';
+    startDialog([
+      {name:'', text:'（这是离线预览页：当前页面连不上本地的对战引擎。）'},
+      {name:'', text:'想真正开打：在本机运行 电系道馆Demo 里的 start_demo.py，用打开的本地地址进入道馆，再来找馆主。'},
+    ]);
+    return;
+  }
+  frame.onload=()=>{
+    // 原版对局页起来后要拉一次 /api/status 并重放 SSE，稍等半拍再揭开
+    setTimeout(()=>{ layer.classList.add('ready'); }, 700);
+  };
+  frame.src=url;
+}
+
+const btnLeaveBattle=document.getElementById('btnLeaveBattle');
+if(btnLeaveBattle){
+  btnLeaveBattle.addEventListener('click', async ()=>{
+    const layer=document.getElementById('battleLayer');
+    const frame=document.getElementById('battleFrame');
+    try{ await fetch('./api/leave', {method:'POST'}); }catch(e){}
+    frame.onload=null;
+    frame.src='about:blank';
+    layer.classList.add('hidden');
+    layer.classList.remove('ready');
+    G.state='play';
+    startDialog([{name:'馆主·雷藤', text:'热身完了？随时可以再来挑战我。'}]);
+  });
+}
+
+function inspectPed(p){
+  startDialog(p.lines.map(t=>({name:`电系植物 · ${p.title}（耗种 ${p.cost}）`, text:t})), ()=>{
+    if(!G.seenPed[p.key]){ G.seenPed[p.key]=true; refreshQuests(); }
+  });
+}
+function statueSeenCount(){
+  const names=PLANT_STATUES.map(p=>p.name);
+  let n=0; for(const k in G.seenStatue) if(names.includes(k)) n++;
+  return n;
+}
+function inspectStatue(s){
+  const nm=`植物雕塑 · ${s.no}号 ${s.name}（耗种 ${s.cost}）`;
+  const lines=[];
+  if(s.desc) lines.push({name:nm, text:s.desc});
+  for(const t of (s.flavor||[])) lines.push({name:nm, text:t});
+  if(!lines.length) lines.push({name:nm, text:'一座沉默的植物石像。'});
+  startDialog(lines, ()=>{
+    if(!G.seenStatue[s.name]){
+      G.seenStatue[s.name]=true;
+      const n=statueSeenCount();
+      if(n>=PLANT_STATUES.length) toast(`★ 植物雕塑图鉴 · 全收录 ${n}/${PLANT_STATUES.length}！`);
+      else toast(`植物雕塑图鉴 ${n}/${PLANT_STATUES.length}`);
+    }
+  });
+}
+
+function tryInteract(){
+  if(P.moving) return;
+  const dv=DIRV[P.dir];
+  const tgt=getInteractable(P.tx+dv.x, P.ty+dv.y);
+  if(!tgt) return;
+  if(tgt.type==='npc'){ talkNPC(tgt.npc); return; }
+  if(tgt.type==='door'){
+    startDialog([{name:'', text:'（电系道馆的大门开着，走进去就行。）'}]);
+    return;
+  }
+  if(tgt.type==='sign'){
+    if(tgt.tx===26 && tgt.ty===11){
+      startDialog([
+        {name:'路牌', text:'→ 植物雕塑园'},
+        {name:'路牌', text:'「四十二株植物石像 · 按图鉴编号陈列」'},
+      ]);
+    } else {
+      startDialog([
+        {name:'路牌', text:'↑ 电系道馆'},
+        {name:'路牌', text:'「伏特镇 · 欢迎挑战者」'},
+      ]);
+    }
+    return;
+  }
+  if(tgt.type==='pedestal'){ inspectPed(tgt.ped); return; }
+  if(tgt.type==='plaque'){
+    startDialog([
+      {name:'道馆告示', text:'「电系道馆 · 馆主雷藤」'},
+      {name:'道馆告示', text:'馆主只使用电系植物出战。正厅的四株电系植物随时可以查看，也可以直接上高台挑战。'},
+    ]);
+    return;
+  }
+  if(tgt.type==='statue'){ inspectStatue(tgt.statue); return; }
+  if(tgt.type==='gardensign'){
+    startDialog([
+      {name:'园林告示', text:'「植物雕塑园 · 42 尊」'},
+      {name:'园林告示', text:'6 排 × 7 列，按图鉴编号从左上往右下排列。站在石像前按 E 查看图鉴；踩下方金色地垫返回伏特镇。'},
+    ]);
+  }
+}
+
+/* ==========================================================================
+   过场 / 地图切换
+   ========================================================================== */
+function warpTo(mapName){
+  if(G.fadeDir!==0) return;
+  G.pending=mapName;
+  G.pendingFrom=G.map;
+  G.fadeDir=1;
+  G.state='fade';
+  el.hint.classList.remove('show');
+}
+function applyWarp(){
+  const m=G.pending; G.pending=null;
+  const from=G.pendingFrom||'town'; G.pendingFrom=null;
+  G.map=m;
+  G.sparks.length=0;
+  if(m==='gym'){
+    setPlayer(9,12,'up');
+    if(!G.flags.entered){ G.flags.entered=true; }
+    refreshQuests();
+    showBanner('电系道馆', '正厅 · 电系植物陈列');
+  } else if(m==='garden'){
+    setPlayer(14,21,'up');
+    showBanner('植物雕塑园', '植物图鉴 · 42 株石像');
+  } else if(from==='garden'){
+    setPlayer(27,12,'left');
+    showBanner('伏特镇', '植物雕塑园路口');
+  } else {
+    setPlayer(12,10,'down');
+    showBanner('伏特镇', '电系道馆前');
+  }
+}
+function onArrive(){
+  const t=tileAt(P.tx,P.ty);
+  if(!t) return;
+  if(G.map==='town'){
+    if(t.t==='door') warpTo('gym');
+    else if(P.tx===29 && P.ty===12) warpTo('garden');
+  }
+  else if(G.map==='gym' && t.t==='mat') warpTo('town');
+  else if(G.map==='garden' && t.t==='mat') warpTo('town');
+}
+
+/* ==========================================================================
+   粒子
+   ========================================================================== */
+function spawnSpark(x,y,vx,vy,size,color,life){
+  G.sparks.push({x,y,vx,vy,size,color,life,max:life});
+}
+function updateSparks(dt){
+  for(let i=G.sparks.length-1;i>=0;i--){
+    const s=G.sparks[i];
+    s.life-=dt; s.x+=s.vx*dt; s.y+=s.vy*dt; s.vy+=18*dt;
+    if(s.life<=0) G.sparks.splice(i,1);
+  }
+  G.sparkAcc+=dt;
+  const rate = (G.map==='town' && G.fade<=0) ? 0.42 : 0.5;
+  if(G.sparkAcc>=rate){
+    G.sparkAcc=0;
+    if(G.map==='town'){
+      spawnSpark(208+(Math.random()-0.5)*30, 66+(Math.random()-0.5)*20, (Math.random()-0.5)*10, -12-Math.random()*8, 1, '#ffe066', 0.8+Math.random()*0.5);
+    } else if(G.map==='gym'){
+      const ps=Object.values(PEDESTALS);
+      const p=ps[(Math.random()*ps.length)|0];
+      spawnSpark(p.tx*16+8+(Math.random()-0.5)*14, 124+(Math.random()-0.5)*8, (Math.random()-0.5)*8, -10-Math.random()*8, 1, '#ffe066', 0.7+Math.random()*0.5);
+    }
+  }
+}
+
+/* ==========================================================================
+   输入
+   ========================================================================== */
+const keys={};
+let touchDir=null;
+const KEYMAP={arrowup:'up', w:'up', arrowdown:'down', s:'down', arrowleft:'left', a:'left', arrowright:'right', d:'right'};
+
+function inputDir(){
+  if(touchDir) return touchDir;
+  if(keys['arrowup']||keys['w']) return 'up';
+  if(keys['arrowdown']||keys['s']) return 'down';
+  if(keys['arrowleft']||keys['a']) return 'left';
+  if(keys['arrowright']||keys['d']) return 'right';
+  return null;
+}
+function onAction(){
+  if(D.active){ advanceDialog(); return; }
+  if(G.state==='play') tryInteract();
+}
+window.addEventListener('keydown', e=>{
+  const k=e.key.toLowerCase();
+  if(k==='arrowup'||k==='arrowdown'||k==='arrowleft'||k==='arrowright'||k===' '){ e.preventDefault(); }
+  keys[k]=true;
+  if(e.repeat) return;
+  // Enter：对话中 = 强制跳过整段对话（直接结算回调）；不在对话中仍当互动键
+  if(D.active && k==='enter'){ e.preventDefault(); forceSkipDialog(); return; }
+  if(k==='e'||k===' '||k==='enter'||k==='z') onAction();
+});
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()]=false; });
+window.addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; touchDir=null; });
+
+// 点对话框继续
+el.dialog.addEventListener('pointerdown', e=>{ e.preventDefault(); advanceDialog(); });
+// 「跳过 ▶▶」按钮：强制跳过整段对话（触屏也能用）
+el.dSkip.addEventListener('pointerdown', e=>{ e.preventDefault(); e.stopPropagation(); forceSkipDialog(); });
+
+// 触屏按键
+if(window.matchMedia && window.matchMedia('(pointer: coarse)').matches){
+  el.touch.classList.add('show');
+  el.hint.textContent='A 互动';
+  document.querySelectorAll('.tbtn[data-dir]').forEach(btn=>{
+    const d=btn.dataset.dir;
+    const on=e=>{ e.preventDefault(); touchDir=d; btn.classList.add('on'); };
+    const off=e=>{ e.preventDefault(); if(touchDir===d) touchDir=null; btn.classList.remove('on'); };
+    btn.addEventListener('pointerdown',on);
+    btn.addEventListener('pointerup',off);
+    btn.addEventListener('pointercancel',off);
+    btn.addEventListener('pointerleave',off);
+  });
+  document.getElementById('t-act').addEventListener('pointerdown', e=>{ e.preventDefault(); onAction(); });
+}
+
+/* ==========================================================================
+   更新
+   ========================================================================== */
+function update(dt){
+  G.time+=dt;
+  if(G.justWarped>0) G.justWarped-=dt;
+
+  // 过场淡入淡出
+  if(G.fadeDir!==0){
+    G.fade += G.fadeDir*dt*3.2;
+    if(G.fade>=1){
+      G.fade=1;
+      if(G.pending) applyWarp();
+      G.fadeDir=-1;
+    } else if(G.fade<=0){
+      G.fade=0; G.fadeDir=0;
+      if(G.state==='fade') G.state='play';
+      if(!G.flags.intro){
+        G.flags.intro=true;
+        showBanner('伏特镇','电系道馆前');
+        refreshQuests();
+        startDialog([
+          {name:'', text:'伏特镇——听说这里的电系道馆很有名。'},
+          {name:'', text:'四处逛逛吧：找镇上的人聊聊、进道馆看植物、挑战馆主，先做哪件都行。（方向键 / WASD 移动，E / 空格 互动，Enter 跳过对话）'},
+        ], ()=>{ el.quests.classList.remove('hide'); });
+      }
+    }
+  }
+
+  updateSparks(dt);
+
+  // 打字机
+  if(D.active){
+    if(!D.full){
+      D.chars += dt*46;
+      const n=Math.min(D.len, Math.floor(D.chars));
+      if(n!==D.lastShown){
+        D.lastShown=n;
+        el.dText.textContent=D.lines[D.idx].text.slice(0,n);
+      }
+      if(D.chars>=D.len){
+        D.full=true;
+        el.dText.textContent=D.lines[D.idx].text;
+        el.dArrow.style.display='block';
+      }
+    }
+    return;
+  }
+  if(G.state!=='play') return;
+
+  // 移动
+  if(P.moving){
+    P.mt += dt/MOVE_DUR;
+    P.step = (P.mt>0.5)?1:0;
+    if(P.mt>=1){
+      P.tx=P.dx; P.ty=P.dy; P.fx=P.tx; P.fy=P.ty;
+      P.moving=false; P.mt=0; P.step=0;
+      onArrive();
+    }
+  } else {
+    const dir=inputDir();
+    if(dir){
+      P.dir=dir;
+      const dv=DIRV[dir];
+      const nx=P.tx+dv.x, ny=P.ty+dv.y;
+      if(canWalk(nx,ny)){
+        P.fx=P.tx; P.fy=P.ty; P.dx=nx; P.dy=ny;
+        P.mt=0; P.moving=true; P.step=0;
+      }
+    }
+  }
+
+  // 面前的互动目标
+  G.faceTarget=null;
+  if(!P.moving && G.state==='play'){
+    const dv=DIRV[P.dir];
+    const t=getInteractable(P.tx+dv.x, P.ty+dv.y);
+    if(t) G.faceTarget={x:P.tx+dv.x, y:P.ty+dv.y};
+  }
+  const showHint = !!G.faceTarget && G.state==='play';
+  if(showHint !== el.hint.classList.contains('show')){
+    el.hint.classList.toggle('show', showHint);
+  }
+  if(showHint){
+    const tgt=getInteractable(G.faceTarget.x, G.faceTarget.y);
+    const key=el.touch.classList.contains('show')?'A':'E';
+    let txt=key+' 互动';
+    if(tgt){
+      if(tgt.type==='npc') txt=`${key} 交谈 · ${tgt.npc.name}`;
+      else if(tgt.type==='statue') txt=`${key} 查看 · ${tgt.statue.name}`;
+      else if(tgt.type==='pedestal') txt=`${key} 查看 · ${tgt.ped.title}`;
+      else if(tgt.type==='sign') txt=`${key} 查看路牌`;
+      else if(tgt.type==='gardensign'||tgt.type==='plaque') txt=`${key} 查看告示`;
+      else if(tgt.type==='door') txt=`${key} 查看道馆大门`;
+    }
+    if(el.hint.textContent!==txt) el.hint.textContent=txt;
+  }
+}
+
+/* ==========================================================================
+   渲染
+   ========================================================================== */
+const cv=document.getElementById('game');
+const CTX=cv.getContext('2d');
+CTX.imageSmoothingEnabled=false;
+
+/* 靠近（四邻格）人物 / 石像 / 展台时在头顶显示名字；优先当前面对的方向 */
+function nearNameTag(){
+  if(G.state!=='play') return null;
+  const dirs=[P.dir, ...['up','down','left','right'].filter(d=>d!==P.dir)];
+  for(const dir of dirs){
+    const dv=DIRV[dir];
+    const tx=P.tx+dv.x, ty=P.ty+dv.y;
+    const tgt=getInteractable(tx,ty);
+    if(!tgt) continue;
+    if(tgt.type==='npc') return {x:tx*16+8, y:ty*16-13, text:tgt.npc.name, accent:'#ffd84d'};
+    if(tgt.type==='statue') return {x:tx*16+8, y:ty*16-20, text:`${tgt.statue.no}号 ${tgt.statue.name}`, accent:'#ffb3c1'};
+    if(tgt.type==='pedestal') return {x:tx*16+8, y:ty*16-10, text:tgt.ped.title, accent:'#ffc6d2'};
+  }
+  return null;
+}
+/* 名牌用 DOM 绘制（不经过 320×240 画布放大），文字保持清晰 */
+function updateWorldTag(camX, camY){
+  const t=el.worldTag; if(!t) return;
+  const tag=nearNameTag();
+  if(!tag){ t.classList.remove('show'); return; }
+  t.textContent=tag.text;
+  t.style.left=Math.round(tag.x-camX)+'px';
+  t.style.top=Math.round(tag.y-camY)+'px';
+  t.style.setProperty('--tag-accent', tag.accent||'#ffd84d');
+  t.classList.add('show');
+}
+
+function render(){
+  const ctx=CTX;
+  const m=MAPS[G.map];
+  const pp=playerPixel();
+  let camX=clamp(Math.round(pp.x-VW/2), 0, Math.max(0,m.w*TILE-VW));
+  // 纵向镜头略偏上，让道馆整栋建筑能完整入镜
+  let camY=clamp(Math.round(pp.y-VH*0.62), 0, Math.max(0,m.h*TILE-VH));
+  if(m.w*TILE<=VW) camX=0;
+  if(m.h*TILE<=VH) camY=0;
+
+  ctx.clearRect(0,0,VW,VH);
+  ctx.drawImage(m.base, camX, camY, VW, VH, 0,0,VW,VH);
+  ctx.save();
+  ctx.translate(-camX,-camY);
+
+  // 水面波光
+  if(G.map==='town' && m.water){
+    for(let i=0;i<m.water.length;i++){
+      const c=m.water[i];
+      const px=c.x*16, py=c.y*16;
+      const ph=(G.time*9 + c.x*3 + c.y*5) % 11;
+      F(ctx, px+2+ph, py+4, 3,1,'#8fd0ff');
+      const ph2=(G.time*7 + i*5) % 11;
+      F(ctx, px+2+ph2, py+11, 2,1,'#7ac4ff');
+    }
+  }
+
+  // 人物与石像（按脚底 y 排序）
+  const list=[];
+  if(G.map==='garden' && m.statues){
+    for(const s of m.statues){
+      const sx=s.tx*16, sy=s.ty*16;
+      if(sx<camX-32||sx>camX+VW+32||sy<camY-40||sy>camY+VH+40) continue;
+      list.push({y:sy+15, draw:()=>drawStatue(ctx, s)});
+    }
+  }
+  for(const n of NPCS[G.map]){
+    list.push({y:n.ty*16+15, draw:()=>drawPerson(ctx, n.tx*16+8, n.ty*16+15, n.dir, 0, DEFS[n.def])});
+  }
+  list.push({y:pp.y, draw:()=>drawPerson(ctx, pp.x, pp.y, P.dir, P.moving?P.step:0, DEFS.player)});
+  list.sort((a,b)=>a.y-b.y);
+  for(const o of list) o.draw();
+
+  // 高台馆主脚下的聚光（室内）
+  if(G.map==='gym'){
+    const gl=(Math.sin(G.time*3)*0.15+0.35);
+    ctx.fillStyle=`rgba(255,224,102,${gl.toFixed(3)})`;
+    ctx.fillRect(160, 48, 16, 3);
+  }
+
+  // 靠近人物 / 雕塑时头顶显示名字（DOM 名牌）
+  updateWorldTag(camX, camY);
+
+  // 面前的互动目标：头顶「!」
+  if(G.faceTarget){
+    const fx=G.faceTarget.x*16+7, fy=G.faceTarget.y*16-6+Math.round(Math.sin(G.time*6)*2);
+    F(ctx,fx-1,fy-1,4,8,'#1b2b4d');
+    F(ctx,fx,fy,2,4,'#fffbe0');
+    F(ctx,fx,fy+5,2,2,'#fffbe0');
+  }
+
+  // 粒子
+  for(const s of G.sparks){
+    ctx.globalAlpha=clamp(s.life/s.max,0,1);
+    F(ctx, Math.round(s.x), Math.round(s.y), s.size, s.size, s.color);
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+
+  // 过场黑幕
+  if(G.fade>0){
+    ctx.fillStyle=`rgba(8,10,18,${G.fade})`;
+    ctx.fillRect(0,0,VW,VH);
+  }
+  drawMinimap();
+}
+
+/* ==========================================================================
+   主循环 + 自适应缩放
+   ========================================================================== */
+let lastTs=0;
+function loop(ts){
+  const dt=Math.min(0.05, (ts-lastTs)/1000 || 0);
+  lastTs=ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+function fit(){
+  const cw=window.innerWidth, ch=window.innerHeight;
+  const raw=Math.min((cw-18)/320, (ch-92)/240);
+  let s = raw>=2 ? Math.floor(raw) : Math.max(0.9, Math.floor(raw*10)/10);
+  s=Math.max(0.8, s);
+  el.frame.style.transform=`scale(${s})`;
+  el.frameWrap.style.width=(320*s)+'px';
+  el.frameWrap.style.height=(240*s)+'px';
+}
+window.addEventListener('resize', fit);
+
+fit();
+refreshQuests();
+requestAnimationFrame(loop);
+
+/* 调试口（不影响游戏） */
+window.__game = {G, P, NPCS, PEDESTALS, PLANT_STATUES, MAPS, warpTo, refreshQuests, startDialog, advanceDialog, forceSkipDialog, inspectStatue};
+</script>
+</body>
+</html>

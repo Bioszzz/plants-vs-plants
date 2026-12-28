@@ -38,6 +38,7 @@
   --pick-gap: 6px;
   --pick-scale: 1;
   --pcard-w: 168px;
+  --surr-w: 330px;
   --pcard-gap: 6px;
   --pcard-px: 9px;
   --pcard-py: 7px;
@@ -1154,6 +1155,7 @@ details.adv > summary:hover { color: var(--text); }
   :root {
     --ring-size: 252px; --ring-node: 76px;
     --pick-w: 92px; --pick-gap: 5px;
+    --surr-w: 300px;
     --pcard-gap: 5px;
     --pcard-px: 7px; --pcard-py: 6px;
   }
@@ -1288,9 +1290,24 @@ details.adv > summary:hover { color: var(--text); }
 }
 
 /* ===== 【1.1.0】投降表决 / tb草 ===== */
+/* 投降表决：悬浮小窗（不遮全屏、不挡操作，可边看边继续游戏）。 */
+.surr-float {
+  position: fixed; z-index: 65; top: 72px; right: 16px;
+  width: min(var(--surr-w, 330px), calc(100vw - 24px));
+  pointer-events: none;
+}
+.surr-float.hidden { display: none; }
+.surr-float .surr-card {
+  pointer-events: auto; width: 100%; max-width: none; margin: 0;
+  text-align: center; padding: 12px 14px 12px; border-radius: 12px;
+  border: 1px solid var(--line-strong); box-shadow: var(--shadow);
+}
 .surr-card { max-width: 420px; text-align: center; }
-.surr-title { font-size: 17px; letter-spacing: 2px; margin: 0 0 4px; }
-.surr-icons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 16px 0 14px; }
+.surr-title { font-size: 15px; letter-spacing: 2px; margin: 0 0 4px; }
+.surr-float .sub { font-size: 11px; line-height: 1.5; margin: 0 0 6px; }
+.surr-icons { display: flex; flex-wrap: wrap; gap: 8px 10px; justify-content: center; margin: 8px 0 8px; }
+.surr-float .surr-icons { gap: 8px 10px; margin: 8px 0 8px; }
+.surr-float .surr-btns .btn { padding: 6px 12px; font-size: 12px; }
 .surr-ic { position: relative; display: flex; flex-direction: column; align-items: center;
   gap: 4px; font-size: 12px; color: var(--text-dim, #9aa7a1); min-width: 56px; }
 .surr-ic .av { width: 42px; height: 42px; border-radius: 50%; display: flex;
@@ -1304,3 +1321,28 @@ details.adv > summary:hover { color: var(--text); }
 .surr-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .chip.dangerous { color: #ff9d9d; }
 .chip.dangerous:hover { background: rgba(200, 60, 60, .18); }
+
+/* 投降按钮：放在「你的操作/卡组」面板右上角（不占顶栏、不打断操作流）。 */
+#deck { position: relative; }
+.deck-surrender {
+  position: absolute; top: 7px; right: 12px; z-index: 2;
+  background: none; border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 13px; font-size: 14px; font-family: inherit; line-height: 1.35;
+  color: var(--text-dim); cursor: pointer;
+}
+.deck-surrender:hover:not(:disabled) {
+  color: var(--text); border-color: var(--line-strong); background: var(--hover);
+}
+.deck-surrender:disabled { opacity: .5; cursor: default; }
+.deck-surrender.hidden { display: none; }
+
+/* tb草：解锁后只作为植物卡排在卡组列表最末尾。 */
+.pick-tb {
+  border: 1px dashed var(--danger, #e05a5a);
+  background: rgba(200, 60, 60, .07);
+}
+.pick-tb:hover:not(:disabled) {
+  border-color: var(--danger, #e05a5a); background: rgba(200, 60, 60, .16);
+}
+.pick-tb .pick-art { background: var(--danger, #e05a5a); color: #fff; font-size: 9px; }
+.pick-tb .pick-cost { color: var(--danger, #e05a5a); }

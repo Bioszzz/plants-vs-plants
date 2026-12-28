@@ -71,6 +71,13 @@ function surrCount() {
   return isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 function tbUnlocked() { return surrCount() >= TB_NEED; }
+function tbPlant() {
+  return {
+    name: 'tb草', no: '', cost_seed: 0, cost_hp: 0, attr: null, fang: 0,
+    desc: '可随时点击。点击者立刻死亡，本回合属于他的一切结算全部中止。',
+    _tb: true
+  };
+}
 
 /* 【v0.74】触屏判定。
    ★ 为什么要它：这套界面的简介是「悬停浮层」（#ptip），手指没有悬停 ——
@@ -133,7 +140,8 @@ function teamBadge(idx, st) {
 const UI_FIELDS = {
   pickW:   { rangeKey: 'pickRange',   defRange: [60, 180],  abs: [40, 320] },
   playerW: { rangeKey: 'playerRange', defRange: [120, 260], abs: [80, 420] },
-  ringD:   { rangeKey: 'ringRange',   defRange: [180, 440], abs: [140, 600] }
+  ringD:   { rangeKey: 'ringRange',   defRange: [180, 440], abs: [140, 600] },
+  surrW:   { rangeKey: 'surrRange',   defRange: [220, 520], abs: [200, 640] }
 };
 const UI_DEFAULTS = { pickArt: false };
 let UI_RING_APPLIED = null;
@@ -149,14 +157,16 @@ function uiCssPx(name, dflt) {
 const UI_BASE = {
   pickW: Math.round(uiCssPx('--pick-w', 100)),
   playerW: Math.round(uiCssPx('--pcard-w', 168)),
-  ringD: Math.round(uiCssPx('--ring-size', 340))
+  ringD: Math.round(uiCssPx('--ring-size', 340)),
+  surrW: Math.round(uiCssPx('--surr-w', 330))
 };
 
 function uiClamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function uiInt(v) { const n = Math.round(Number(v)); return isFinite(n) ? n : null; }
 
 function uiValueDefaults() {
-  return { pickW: UI_BASE.pickW, playerW: UI_BASE.playerW, ringD: UI_BASE.ringD };
+  return { pickW: UI_BASE.pickW, playerW: UI_BASE.playerW, ringD: UI_BASE.ringD,
+           surrW: UI_BASE.surrW };
 }
 
 function uiLoadRange(key) {
@@ -197,6 +207,7 @@ function applyUiPrefs(pref) {
   root.style.setProperty('--pcard-w', p.playerW + 'px');
   root.style.setProperty('--pcard-scale', String(p.playerW / UI_BASE.playerW));
   root.style.setProperty('--ring-size', p.ringD + 'px');
+  root.style.setProperty('--surr-w', p.surrW + 'px');
   if (document.body) document.body.classList.toggle('pick-art-off', !p.pickArt);
   if (lastState && UI_RING_APPLIED !== null && UI_RING_APPLIED !== p.ringD) {
     renderRing(lastState);
@@ -207,7 +218,7 @@ function applyUiPrefs(pref) {
 
 function uiSummary(p) {
   return '植物卡片 ' + p.pickW + 'px · 玩家卡片 ' + p.playerW + 'px · 存活环 ' +
-    p.ringD + 'px · 图片' + (p.pickArt ? '开' : '关');
+    p.ringD + 'px · 投降小窗 ' + p.surrW + 'px · 图片' + (p.pickArt ? '开' : '关');
 }
 
 function uiParamEl(key) {
@@ -287,7 +298,8 @@ function uiSaveEditor() {
     pickArt: !!UI_DRAFT.pickArt,
     pickW: UI_DRAFT.pickW,
     playerW: UI_DRAFT.playerW,
-    ringD: UI_DRAFT.ringD
+    ringD: UI_DRAFT.ringD,
+    surrW: UI_DRAFT.surrW
   };
   Object.keys(UI_FIELDS).forEach(function (k) {
     patch[UI_FIELDS[k].rangeKey] = UI_DRAFT_RANGES[k].slice();
@@ -1748,9 +1760,21 @@ function renderPlant(ev) {
           '<span class="pick-cost">' + esc(costText(p)) + '</span>' +
         '</span></button>';
     });
+    if (tbUnlocked() && inLiveMatch() &&
+        (!q || pickMatch(tbPlant(), q))) {
+      cards += '<button class="pick pick-tb" data-v="tb草" title="点击后立刻死亡，本回合一切结算中止">' +
+        '<span class="pick-art pick-art-tb" style="' + artStyle('tb草') + '">tb</span>' +
+        '<span class="pick-body">' +
+          '<span class="pick-line"><span class="pick-no">彩</span>' +
+          '<span class="pick-name">tb草</span></span>' +
+          '<span class="pick-cost">随时可点 · 点击者立刻死亡</span>' +
+        '</span></button>';
+    }
     if (!cards) cards = '<div class="hint">没有匹配「' + esc(q) + '」的植物</div>';
     $('pk-list').innerHTML = cards;
     bindPick('.pick', ev);
+    const tbCard = $('pk-list').querySelector('.pick-tb');
+    if (tbCard) tbCard.onclick = doTbClick;
   };
   $('pk-q').oninput = drawList;
   $('pk-deck').onchange = () => {
@@ -1778,7 +1802,7 @@ function renderPlant(ev) {
   //   键盘 Tab 聚焦也走同一条路（onfocusin），不然纯键盘玩家看不到简介。
   const tipFor = (el, pin) => {
     if (!el || el.disabled) { hidePlantTip(); return; }
-    const p = all.find(x => x.name === el.dataset.v);
+    const p = (el.dataset.v === 'tb草') ? tbPlant() : all.find(x => x.name === el.dataset.v);
     if (p) showPlantTip(el, p, pin); else hidePlantTip();
   };
   const box = $('pk-list');
@@ -2430,11 +2454,6 @@ function updateActionButtons() {
     sb.disabled = !!(SURR_PROP && (SURR_PROP.members || []).indexOf(ME) >= 0 &&
                      (SURR_PROP.approvals || []).indexOf(ME) >= 0);
   }
-  const tb = $('btn-tb');
-  if (tb) {
-    tb.classList.toggle('hidden', !(live && tbUnlocked()));
-    tb.disabled = false;
-  }
 }
 
 function postAction(act) {
@@ -2516,15 +2535,8 @@ function doSurrenderClick() {
   if (!inLiveMatch()) return;
   if (SURR_PROP && (SURR_PROP.members || []).indexOf(ME) >= 0) {
     if ((SURR_PROP.approvals || []).indexOf(ME) >= 0) return;
-    postAction({ type: 'surrender' });
-    return;
   }
-  const teamSize = myTeamMembers().length;
-  const msg = teamSize <= 1
-    ? '确定投降？你会立刻死亡并退出游戏。'
-    : '发起投降？需要本队所有 ' + teamSize + ' 名存活成员全部同意，' +
-      '全队才会立刻死亡退出游戏。';
-  if (!window.confirm(msg)) return;
+  // 不弹确认框：多人队由服务端发起提案并等队友在悬浮窗同意，单人队直接投降。
   postAction({ type: 'surrender' });
 }
 
@@ -2536,19 +2548,18 @@ function myTeamMembers() {
   return st.players.filter(p => p.alive && p.team === me.team).map(p => p.idx);
 }
 
-function doTbClick() {
+function doTbClick(ev) {
+  const el = ev && ev.currentTarget;
+  if (el && el.dataset && el.dataset.lp === '1') { delete el.dataset.lp; return; }
   if (!inLiveMatch() || !tbUnlocked()) return;
-  if (!window.confirm('确定点击 tb草？\n\n你会立刻死亡，本回合属于你的一切结算全部中止。')) return;
-  const b = $('btn-tb');
-  if (b) b.disabled = true;
+  // 不弹确认框：点植物卡即立刻死亡，本回合一切结算中止。
+  document.querySelectorAll('.pick-tb').forEach(b => { b.disabled = true; });
   postAction({ type: 'tb' });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   const sb = $('btn-surrender');
   if (sb) sb.onclick = doSurrenderClick;
-  const tb = $('btn-tb');
-  if (tb) tb.onclick = doTbClick;
 });
 
 /* 从最近一帧场面里取"名字(编号)" —— 结束消息只带 idx，名字得自己查。 */

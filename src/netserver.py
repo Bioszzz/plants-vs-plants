@@ -480,6 +480,9 @@ class Room:
         self.total = 2
         self.bots = 0
         self.bot_level = DEFAULT_BOT_LEVEL   # 人机强度：初级 / 随机（bots.py）
+        # 电脑显示名（可选；None = 沿用默认 playerN）。目前由 --bot-name 从 CLI 写入，
+        # 玩法/判定完全不受影响，只是让引擎战报与界面里显示成指定名字（如道馆馆主）。
+        self.bot_name = None
         self.start_seeds = 0
         # 【v0.43】游戏端口的默认值 = 控制台端口 + 1（main() 起了控制台后回填）。
         #   旧默认 8080 与控制台的 8090 并列摆着，房主一眼看着"不一致"；
@@ -1247,7 +1250,13 @@ class Room:
         controllers.sort(key=lambda c: c.idx)
 
         for _ in range(bots):
-            controllers.append(make_bot(bot_level))
+            _bc = make_bot(bot_level)
+            # 给电脑一个显示名（--bot-name）：引擎的 player_names 取 controller.custom，
+            # 有名字后引擎会自动按"名字(编号)"格式显示；默认 None 时一切照旧。
+            if getattr(self, "bot_name", None):
+                _bc.custom = self.bot_name
+                _bc.name = self.bot_name
+            controllers.append(_bc)
         # ★ 引擎按"列表第 i 个 = i+1 号玩家"建人；而 BotController 本身没有 idx，
         #   回退 / 续玩却要按 idx 把录像分给对应的人 —— 这里按列表位置补齐。
         #   （真人那边 idx 是认领出来的座位号，排序后正好等于位置，不动它。）
@@ -2081,6 +2090,7 @@ USAGE = """用法：
                                                （内存录制照旧，回退仍然能用）
   python src/netserver.py --rule mult_cap=0        房间规则（可重复；这里 = 丝瓜王朝不封顶）
   python src/netserver.py --bot-level random       电脑强度：novice（默认，初级）/ random（随机）
+  python src/netserver.py --bot-name 馆主·雷藤      给电脑起显示名（1~16 字；不写就沿用 playerN）
 
 """ + "\n".join(_rules_usage_lines())
 
@@ -2091,6 +2101,7 @@ def parse_args(argv):
     opt = {"total": None, "bots": 0, "port": 8080, "seeds": 0,
            "console": True, "console_port": 8090, "open": False, "rules": {},
            "bot_level": DEFAULT_BOT_LEVEL, "bot_level_set": False,
+           "bot_name": None,
            # 【v0.63】带位置参数时默认"打完一局就退出"（脚本/测试依赖这条）；
            #   --keep 改成"打完回到等人、客户点重连就下一局"。
            "keep": False,
@@ -2116,6 +2127,13 @@ def parse_args(argv):
                 return None
             opt["bot_level"] = raw
             opt["bot_level_set"] = True
+        elif a == "--bot-name" and i + 1 < len(argv):
+            i += 1
+            raw = argv[i].strip()
+            if not raw or len(raw) > 16:
+                print("--bot-name 要 1~16 个字")
+                return None
+            opt["bot_name"] = raw
         elif a == "--rule" and i + 1 < len(argv):
             # 【v0.25】房间规则：--rule 键=值（可重复）。值一律当数字（本版只有
             #   数值型开关）；写坏的键/值不在这里报错 —— 交给 normalize_rules
@@ -2181,6 +2199,7 @@ def main(argv=None):
 
     bus = ConsoleBus()
     room = Room(bus, host_ip=lan_ip(), room_label="房主")
+    room.bot_name = opt.get("bot_name")
     # 【v0.77.1】`--no-record`：本进程所有开局都不往 对局录像/ 落盘
     #   （测试起服务端时用；控制台点「开局」那条路也走这个默认值）。
     room.record_default = bool(opt["record"])

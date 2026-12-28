@@ -68,6 +68,7 @@ python src/updater.py                   # 检查并更新到最新版（--check 
 `src/netserver.py` 参数：`[人数] [电脑数] [端口] [开局种子]`
 
 - `--bot-level random`：电脑改用旧随机出牌；默认 `novice`（初级）
+- `--bot-name 馆主·雷藤`：给电脑起显示名（1~16 字）；不写就沿用默认 `playerN`
 - 不带 `--keep`：打完一局服务端就退出
 - 带 `--keep`：打完一局**不退出**，玩家点「再来一局」重连同一端口就是下一局
 - `--open`：开服并自动打开房主控制台页面
@@ -142,6 +143,7 @@ python src/updater.py                   # 检查并更新到最新版（--check 
 | `src/replay.py` | 重放对局录像（见第五节）；`.userdata/对局录像/` 是它读的文件夹 |
 | `src/codex_server.py` | 植物图鉴的**独立服务**（独立进程、独立端口 8400，跟对局无关） |
 | `src/codex_text.py` | 图鉴的"说法"：每株的风味与档案。**数值不在这里**，一律现读 `plants_data` |
+| `新手教程/` | 2D 像素电系道馆新手引导 Demo；Windows 双击 `新手教程\启动道馆.bat`，或 `python 新手教程/start_demo.py`（对战会调用本包真实引擎） |
 | `src/updater.py` | 自动更新器（网页里的「立即更新」和命令行 `python src/updater.py` 都走它） |
 | `src/bots.py` / `src/console_ui.py` | 电脑玩家 / 控制台界面 |
 | `web/` | 客户端前端（HTML / CSS / JS）；`web/guide/` 是《使用说明》的配图。其中 `codex.html` / `codex.css` / `codex.js` 只属于图鉴 |

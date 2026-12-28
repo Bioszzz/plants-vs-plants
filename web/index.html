@@ -30,10 +30,7 @@
       <!-- 【v0.78】重做 = Ctrl+Y 的右边那一半：把刚才那次回退还回去。
            ★ 回退之后只要有人答了新题，服务端就说"没法重做"（未来已经变了）。 -->
       <button id="btn-redo" class="chip hidden" title="把上一次回退还回去（回退之后有人答了新题就失效）">↷ 重做</button>
-      <!-- 【1.1.0】投降：全队所有存活成员同意后，全队立刻死亡退出游戏。
-           tb草：满 100 次成功投降后解锁的彩蛋入口（本地 options 记次数）。 -->
-      <button id="btn-surrender" class="chip hidden" title="发起投降（需要本队所有存活成员同意）">🏳 投降</button>
-      <button id="btn-tb" class="chip dangerous hidden" title="点击后立刻死亡，本回合一切结算中止">tb草</button>
+      <!-- 【1.1.0】投降按钮放在下方「你的操作/卡组」面板右上角（见 #deck）。 -->
       <button id="btn-replay" class="chip hidden" title="把这一局导出成录像文件（可用 python src/replay.py 重放）">⭳ 录像</button>
       <button id="btn-disc" class="chip hidden">断开</button>
       <!-- 【v0.78】退出本客户端：只停这一个客户端实例，房间里别人不受影响。
@@ -75,6 +72,8 @@
        战报应该放在最下面，存活环和交互相邻"）。 -->
   <section id="deck" class="panel">
     <div class="panel-title" id="deck-title">你的操作</div>
+    <!-- 【1.1.0】投降：游戏内操作，放在卡组/操作面板右上角，不占顶栏。 -->
+    <button id="btn-surrender" class="deck-surrender hidden" title="发起投降（需要本队所有存活成员同意）">🏳 投降</button>
     <div id="deck-body">
       <div class="hint">未连接</div>
     </div>
@@ -114,8 +113,8 @@
   </div>
 </div>
 
-<!-- 【1.1.0】投降表决：只对同一队的存活成员弹出；图标点亮 = 已同意（全队同意才生效） -->
-<div id="surrender-box" class="overlay hidden">
+<!-- 【1.1.0】投降表决：悬浮小窗（不遮全屏、不挡操作），只对同队存活成员显示；图标点亮 = 已同意 -->
+<div id="surrender-box" class="surr-float hidden">
   <div class="connect-card surr-card">
     <h1 class="surr-title">投降表决</h1>
     <p class="sub" id="surr-sub">全队所有存活成员同意后，全队立刻死亡并退出游戏</p>
@@ -345,6 +344,26 @@
           <input type="number" id="set-ringD-num" data-role="num" class="set-num" min="180" max="440" step="1" value="340" inputmode="numeric">
           <span class="set-unit">px</span>
           <button type="button" class="rng-btn" data-role="rng">量程 180~440px</button>
+        </div>
+        <div class="rng-editor hidden" data-role="rng-ed">
+          <span>量程</span>
+          <input type="number" data-role="min" class="set-num" inputmode="numeric">
+          <span>~</span>
+          <input type="number" data-role="max" class="set-num" inputmode="numeric">
+          <span>px</span>
+          <button type="button" class="btn sm" data-role="rng-apply">应用</button>
+          <button type="button" class="btn sm" data-role="rng-reset">默认量程</button>
+          <span class="rng-err" data-role="err"></span>
+        </div>
+      </div>
+
+      <div class="ui-param" data-ui-key="surrW">
+        <div class="set-slider">
+          <label for="set-surrW-range">投降表决小窗宽度</label>
+          <input type="range" id="set-surrW-range" data-role="range" min="220" max="520" step="1" value="330">
+          <input type="number" id="set-surrW-num" data-role="num" class="set-num" min="220" max="520" step="1" value="330" inputmode="numeric">
+          <span class="set-unit">px</span>
+          <button type="button" class="rng-btn" data-role="rng">量程 220~520px</button>
         </div>
         <div class="rng-editor hidden" data-role="rng-ed">
           <span>量程</span>
