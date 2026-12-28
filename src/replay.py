@@ -86,6 +86,12 @@ class HybridController(Controller):
         self._fast = False
         self.real.dispatch(q)
 
+    def poll_action(self):              # 即时动作（投降 / tb草）也原样转发
+        return self.real.poll_action()
+
+    def event(self, obj):
+        return self.real.event(obj)
+
     def poll(self):
         if self._fast:
             v = self._ans
@@ -227,8 +233,11 @@ def build(data, output=None, extra_delay=0.0):
     for c in ctrls:
         c.players = g.players
         c.rows = by_who.get(c.who, [])
-    # 【v0.77】这一局跑出来的"每一刻场面"。客户端（webui.Mirror）拿最后一帧画卡片，
-    #   于是「服务器友好」模式下服务端连 state 都不用发。
+    # 【1.1.0】录像里的"随时动作"（投降 / tb草）：r 初始化为空表，兼容老录像。
+    actions = [dict(r) for r in (data.get("actions") or []) if isinstance(r, dict)]
+    actions.sort(key=lambda r: int(r.get("seq") or 0))
+    g._history_actions = actions
+    g._history_action_i = 0
     g.replay_states = states
     return g
 

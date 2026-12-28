@@ -161,6 +161,53 @@ class Question:
         m.update(self.payload)
         return m
 
+    def cancel_value(self):
+        """【1.1.0】玩家在答题途中因投降 / tb草 立刻出局时，这道题填的中性答案。
+
+        ★ 表单必须与对应 render 的合法答案同形 —— 否则 `_note_answers` 记进录像的
+          那一行在回放时会被 `answer_in` / 校验器当成坏数据。调用方拿到这个值后，
+          因为该玩家已 `instant_dead`，后续结算本来就会跳过，不会真的生效。"""
+        k = self.kind
+        pl = self.payload
+        refs = self.refs
+        if k == "plant":
+            return "空"
+        if k == "release":
+            return False
+        if k in ("charge", "water_def"):
+            return 0
+        if k == "water_hp":
+            return False
+        if k == "target":
+            cands = refs.get("cands") or []
+            return cands[0].idx if cands else None
+        if k in ("targets", "absorb", "splash", "cut_help"):
+            return []
+        if k == "burst_split":
+            cands = refs.get("cands") or []
+            shots = pl.get("shots", 0)
+            return [[cands[0].idx, shots]] if cands else []
+        if k == "flash":
+            return None
+        if k == "cut_target":
+            return None
+        if k == "cut_mode":
+            return "single"
+        if k == "cut_half":
+            return False
+        if k == "cat_split":
+            return [0, pl.get("shots", 0)]
+        if k == "friend":
+            return {"target": None, "gate": None}
+        if k == "revive":
+            return {"mode": "heal", "target": None}
+        if k == "seed_heir":
+            # 默认平均分配（与「死者已断开」时的兜底一致）
+            return [[int(row.get("idx") if isinstance(row, dict) else 0),
+                     int(row.get("n") if isinstance(row, dict) else 0)]
+                    for row in (pl.get("defaults") or [])]
+        return None
+
 
 class Controller:
     """界面适配器接口。引擎只通过这几个方法和玩家交互。
@@ -194,6 +241,19 @@ class Controller:
 
     def poll(self):                         # -> value | PENDING
         raise NotImplementedError
+
+    def poll_action(self):
+        """【1.1.0】取一条"随时动作"（投降 / tb草）；没有就返回 None。
+
+        默认没有 —— 热座 / 电脑 / 旧控制器不用实现也能照常跑。"""
+        return None
+
+    def event(self, obj):
+        """【1.1.0】给客户端发一条结构化事件（投降投票提示等）。
+
+        默认忽略；网络版覆写为原样发送。注意它和 notify 不同：战报在
+        「服务器友好」模式下会被压掉，结构化事件必须始终送到。"""
+        pass
 
 
 class Observer:
@@ -632,6 +692,8 @@ class Player:
         #     保证"假复活"种子守恒（不是 `_do_revive` 的再造一份）。
         #   · 真复活 / 假复活 / 下一次死亡都会清掉它，别让它跨命残留。
         self.death_seed_allot = None
+        # 【1.1.0】投降 / tb草 造成的"立刻退出游戏"：不可被复活、本回合一切结算中止。
+        self.retired = False
         # round_start_hp —— 本回合【开局】的血量（phase_prep 里刷）。
         #   只有"生命之神"那条可选规则读它（复活者拿回他死那回合开局的血量）。
         #   ★ 不能拿 p.hp 代替：结算里已经被治疗/伤害改过了。
@@ -855,6 +917,13 @@ class UndoRequest(Exception):
         self.at = at        # None = 退回到"本回合开始之前"（由调用方算）
 
 
+class GameOverNow(Exception):
+    """【1.1.0】投降 / tb草 这种"随时动作"让胜负立刻定下来时抛出。
+
+    它和 UndoRequest 一样只从 gather 的轮询循环里抛出去；调用方（Game.run）
+    接住后直接结束本局，不再继续当前阶段的结算。"""
+
+
 class RedoRequest(UndoRequest):
     """【v0.77.1】把"上一次回退"重做回来（Ctrl+Y）。
 
@@ -868,9 +937,10 @@ class RedoRequest(UndoRequest):
       答案本身就是"当时那一局"的唯一凭据。
     """
 
-    def __init__(self, rows):
+    def __init__(self, rows, actions=None):
         super().__init__(None)
         self.rows = [dict(r) for r in (rows or [])]
+        self.actions = [dict(r) for r in (actions or [])]
 
 
 def answer_out(v):
@@ -1076,6 +1146,7 @@ class Game:
         #   存的是"回退之前那一整串答案"（含被截掉的那几条）——
         #   和回退走同一套重建 + 快进，只是喂的串更长。
         self.redo_rows = None
+        self.redo_actions = None
         # 【v0.76】每回合结束的回调（可选）——服务端拿它做"中途自动保存"。
         #   签名 f(game)。★ 回调里抛的异常会被吞掉：存录像失败绝不许影响对局，
         #   这条和"战报播不出来不许挡住结算"是同一个道理。
@@ -1085,6 +1156,18 @@ class Game:
         #   ★ 只有【真正新记下来的】行才会进参数；回退快进时背出来的历史
         #     答案（_record_skip）不算新增 —— 否则客户端会把同一批复读一遍。
         self.on_answers = None
+        # 【1.1.0】每处理一条「随时动作」（投降 / tb草）的回调 —— 签名 f(row)。
+        #   服务端用它把动作增量推给服务器友好/自动录像的客户端。
+        self.on_actions = None
+        # 【1.1.0】本局已经"立刻死亡、本回合一切结算中止"的人（投降 / tb草）。
+        #   与普通 hp<=0 不同：v0.70 起普通死人本回合仍能出手，这里的人不出手。
+        self.instant_dead = set()
+        # 【1.1.0】进行中的投降提案：队伍成员元组 -> {"members":[idx], "approvals":[idx],
+        #   "initiator": idx}。拒绝 / 成功 / 成员变化时清掉。
+        self.surrender_prop = None
+        # 【1.1.0】回放 / 回退快进：录像里记下的历史动作（由调用方注入）。
+        self._history_actions = None
+        self._history_action_i = 0
         # 【v0.22】开局种子：全场统一发牌（房主在控制台上定的那个数）。
         #   为什么放在这里（建完 Player、任何阶段之前）：这是"发牌"，不是回合行为 ——
         #   与 phase_choose 里出牌扣种是两码事，别混在一起。
@@ -1790,7 +1873,8 @@ class Game:
         """
         out = []
         for p in self.players:
-            if p is reviver or p.hp > 0 or p.death_snapshot is None:
+            if (p is reviver or p.hp > 0 or p.death_snapshot is None
+                    or getattr(p, "retired", False)):
                 continue
             if p.death_snapshot["round"] >= self.round:
                 continue
@@ -1964,6 +2048,224 @@ class Game:
             return str(units // 2)
         return "%g" % (units / 2.0)
 
+    # ---------- 【1.1.0】随时动作：投降 / tb草 ----------
+    def _emit_event(self, obj, players=None):
+        """给指定玩家（默认全体控制器）下发结构化事件；失败不影响对局。"""
+        if players is None:
+            ctrls = list(enumerate(self.controllers, 1))
+        else:
+            idxs = {p.idx for p in players}
+            ctrls = [(i, c) for i, c in enumerate(self.controllers, 1)
+                     if i in idxs]
+        for i, c in ctrls:
+            try:
+                c.event(obj)
+            except Exception:       # noqa: BLE001 —— 通知失败绝不许带崩对局
+                pass
+
+    def _purge_player_plans(self, p):
+        """【1.1.0】把 p 从本回合所有计划表里摘干净（tb草 / 投降用）。"""
+        for name in self.PLAN_TABLES:
+            d = getattr(self, name, None)
+            if not isinstance(d, dict):
+                continue
+            for k in list(d.keys()):
+                hit = (k is p or k == p.idx or
+                       (isinstance(k, tuple) and p.idx in k))
+                if hit:
+                    d.pop(k, None)
+                    continue
+                v = d[k]
+                if isinstance(v, list):
+                    nv = [x for x in v if x is not p]
+                    if len(nv) != len(v):
+                        d[k] = nv
+        # 刀类互挡（键/值都是 idx）
+        if isinstance(getattr(self, "cut_blocks", None), dict):
+            self.cut_blocks.pop(p.idx, None)
+            for k in list(self.cut_blocks.keys()):
+                if self.cut_blocks.get(k) == p.idx:
+                    self.cut_blocks.pop(k, None)
+        # 勾走的是 FieldPlant；把 p 场上那株从名单里摘掉
+        if isinstance(getattr(self, "absorb_plans", None), dict):
+            for k in list(self.absorb_plans.keys()):
+                v = self.absorb_plans[k]
+                if isinstance(v, list):
+                    self.absorb_plans[k] = [f for f in v
+                                            if getattr(f, "player", None) is not p]
+        for attr in ("_pending_dmg", "_weak_extra"):
+            d = getattr(self, attr, None)
+            if isinstance(d, dict):
+                d.pop(p, None)
+
+    def _kill_instant(self, players, reason):
+        """【1.1.0】立刻死亡并退出游戏（投降 / tb草）。
+
+        与普通 hp 归 0 的区别：
+          · `retired=True` —— 不可被复活（`_revivable` 跳过）；
+          · `instant_dead` + 清空计划表 —— 本回合已声明的植物/效果全部作废
+            （普通死亡按 v0.70 仍能出手，这里不享受那条）；
+          · 不做[瓜分]（没有凶手、没有种子流转）。"""
+        for p in players:
+            if p in self.instant_dead or not p.alive:
+                continue
+            p.hp = 0
+            p.retired = True
+            p.death_snapshot = None
+            p.death_seed_allot = None
+            p.weak_blood = 0
+            self.instant_dead.add(p)
+            self.released.discard(p)
+            self._purge_player_plans(p)
+            self._leave_ring(p)
+            self.say("  ● %s %s，立刻死亡并退出游戏（本回合一切结算中止）"
+                     % (p.tag, reason))
+
+    def _surrender_members(self, p):
+        """p 所在的【存活】队伍成员（按座位序）。单人队就是 [p]。"""
+        return [q for q in self.players
+                if q.alive and not q.retired and self.same_team(q, p)]
+
+    def _apply_action(self, player, action, record=True):
+        """处理一条随时动作。返回 True = 动作真的生效 / 改变了状态。"""
+        if not isinstance(action, dict):
+            return False
+        if player is None or not player.alive or player.retired:
+            return False
+        typ = str(action.get("type") or "")
+        if typ not in ("surrender", "surrender_refuse", "tb"):
+            return False
+
+        if typ == "tb":
+            self._kill_instant([player], "点击了 tb草")
+            if record:
+                self._record_action(player, {"type": "tb"})
+            if self.check_end():
+                raise GameOverNow()
+            return True
+
+        team = self._surrender_members(player)
+        members = [q.idx for q in team]
+
+        if typ == "surrender_refuse":
+            prop = self.surrender_prop
+            if not prop or player.idx not in prop.get("members", []) \
+                    or prop.get("members") != members:
+                return False
+            self.surrender_prop = None
+            self.say("—— %s 拒绝了投降，本次投降作废 ——" % player.tag)
+            self._emit_event({"type": "surrender_cancel",
+                              "members": members,
+                              "by": player.idx},
+                             players=[self.players[i - 1] for i in members])
+            if record:
+                self._record_action(player, {"type": "surrender_refuse"})
+            return True
+
+        # typ == "surrender"：发起 或 同意现有提案
+        if len(members) <= 1:
+            self._kill_instant([player], "投降")
+            if record:
+                self._record_action(player, {"type": "surrender"})
+            self._emit_event({"type": "surrender_ok", "members": members})
+            if self.check_end():
+                raise GameOverNow()
+            return True
+
+        prop = self.surrender_prop
+        if (not prop or prop.get("members") != members
+                or not set(prop.get("approvals") or []) <= set(members)):
+            prop = {"members": members, "approvals": [player.idx],
+                    "initiator": player.idx}
+            self.surrender_prop = prop
+            self.say("—— %s 发起投降：等待队友同意（1/%d）——"
+                     % (player.tag, len(members)))
+        else:
+            if player.idx in prop["approvals"]:
+                return False        # 已同意过：不重复记
+            prop["approvals"].append(player.idx)
+            self.say("—— %s 同意投降（%d/%d）——"
+                     % (player.tag, len(prop["approvals"]), len(members)))
+
+        ev = {"type": "surrender_prop",
+              "members": members,
+              "approvals": list(prop["approvals"]),
+              "initiator": prop["initiator"]}
+        self._emit_event(ev, players=[self.players[i - 1] for i in members])
+
+        if record:
+            self._record_action(player, {"type": "surrender"})
+
+        if len(prop["approvals"]) >= len(members):
+            team_players = list(team)
+            self.surrender_prop = None
+            self._kill_instant(team_players, "投降")
+            self.say("—— %s 全队同意投降，退出游戏 ——"
+                     % "、".join(q.tag for q in team_players))
+            self._emit_event({"type": "surrender_ok", "members": members})
+            if self.check_end():
+                raise GameOverNow()
+        return True
+
+    def _record_action(self, player, act):
+        """把一条即时动作记进录像，并通知增量客户端。"""
+        if self.record is None:
+            return
+        rows = self.record.setdefault("actions", [])
+        row = {"seq": len(self.record.get("answers") or []),
+               "r": self.round, "ph": self._phase,
+               "who": player.idx, "act": dict(act)}
+        rows.append(row)
+        hook = self.on_actions
+        if hook is not None:
+            try:
+                hook([dict(row)])
+            except Exception:       # noqa: BLE001
+                pass
+
+    def _drain_actions(self):
+        """从各控制器收随时动作并立刻执行（只在 gather 的等答案期间调用）。"""
+        for i, c in enumerate(self.controllers, 1):
+            if i > len(self.players):
+                break
+            p = self.players[i - 1]
+            while True:
+                try:
+                    act = c.poll_action()
+                except Exception:       # noqa: BLE001
+                    act = None
+                if not act:
+                    break
+                self._apply_action(p, act, record=True)
+
+    def _replay_inject(self, consumed_before):
+        """把录像里记在"这一批之前"的历史动作补放出来。
+
+        兼容两种控制器：ReplayController 用 `.consumed`，回退快进用的
+        HybridController 用 `.fed`（都是"已经背出来的答案条数"）。"""
+        acts = self._history_actions or []
+        while self._history_action_i < len(acts):
+            row = acts[self._history_action_i]
+            try:
+                seq = int(row.get("seq", 0))
+            except (TypeError, ValueError):
+                seq = 0
+            if seq > consumed_before:
+                break
+            self._history_action_i += 1
+            who = row.get("who")
+            if isinstance(who, int) and 1 <= who <= len(self.players):
+                self._apply_action(self.players[who - 1],
+                                   row.get("act") or {}, record=False)
+
+    def _drop_dead_pending(self, pending, answers):
+        """把已立刻出局者的待答题填成中性答案并摘掉（避免卡死/行错位）。"""
+        for q in list(pending):
+            p = q.player
+            if p in self.instant_dead or p.retired or not p.alive:
+                answers[q.player_idx] = q.cancel_value()
+                pending.remove(q)
+
     # ---------- 决策采集（v0.5：同时问、收满为止）----------
     def gather(self, questions):
         """同时向所有玩家下发问题，然后"收满为止"地收答案。
@@ -1980,9 +2282,24 @@ class Game:
             return {}
         asked = {q.player_idx for q in questions}
 
+        # 【1.1.0】回放 / 回退快进：先记下"这批答案之前已经背出几条"，
+        #   好把录像里记在这一批的历史动作在同一个位置补放出来。
+        hist_before = None
+        if self._history_actions is not None:
+            hist_before = 0
+            for c in self.controllers:
+                if hasattr(c, "fed"):
+                    hist_before += int(getattr(c, "fed", 0) or 0)
+                else:
+                    hist_before += int(getattr(c, "consumed", 0) or 0)
+
         # ① 下发：每个控制器只管把问题送出去，网络版必须立刻返回
         for q in questions:
             self.controllers[q.player_idx - 1].dispatch(q)
+        # 【1.1.0】随时动作：先补放历史录像，再从（真实/包装后的）控制器收。
+        if hist_before is not None:
+            self._replay_inject(hist_before)
+        self._drain_actions()
         # 本轮没被问到的人：给个"等待他人"的提示（热座/电脑默认忽略）
         # 【v0.15】出局的人单独给一条文案 —— 他收到的是"观战"而不是"等待"。
         #   为什么较真这一句：出局【不等于】掉线（下面那条边界是硬约束），
@@ -2001,13 +2318,19 @@ class Game:
         # ② 收齐：谁先答谁先入袋，没答的下一轮再问
         pending = list(questions)
         answers = {}
+        self._drop_dead_pending(pending, answers)
         while pending:
             # 【v0.76】有人按了「回退」→ 就在这里停住（等答案是唯一合法打断点）。
             if self.undo_at is not None:
                 raise UndoRequest(self.undo_at)
             # 【v0.77.1】重做：同一个打断点，喂的是"回退之前那一整串"
             if self.redo_rows is not None:
-                raise RedoRequest(self.redo_rows)
+                raise RedoRequest(self.redo_rows, self.redo_actions)
+            # 【1.1.0】等答案期间也收随时动作：投降 / tb草 立刻生效。
+            self._drain_actions()
+            self._drop_dead_pending(pending, answers)
+            if not pending:
+                break
             for q in list(pending):
                 v = self.controllers[q.player_idx - 1].poll()
                 if v is PENDING:
@@ -2022,7 +2345,7 @@ class Game:
         return answers
 
     # ---------- 【v0.76】录制 ----------
-    def start_record(self, carry=None):
+    def start_record(self, carry=None, carry_actions=None):
         """开始录制这一局。之后每次 gather 的答案都会记进 self.record。
 
         ★ 录的是"输入"，不是"状态"：回合 + 阶段 + 谁 + 答了什么。
@@ -2044,6 +2367,8 @@ class Game:
             #   候选一变，同一个答案编号就指向另一个人 —— 会安静地跑出另一局。
             "playable": list(self.playable),
             "answers": [dict(r) for r in (carry or [])],
+            # 【1.1.0】随时动作（投降 / tb草）：seq = 动作发生时已记了多少条答案。
+            "actions": [dict(r) for r in (carry_actions or [])],
         }
         # 【v0.76】回退重建时，前 N 条是"快进背出来的历史答案"——
         #   它们已经在 carry 里了，_note_answers 不许再记一遍。
@@ -2101,7 +2426,7 @@ class Game:
         self.undo_at = target
         return True
 
-    def request_redo(self, rows):
+    def request_redo(self, rows, actions=None):
         """【v0.77.1】外部（按钮 / HTTP 接口）调用：把上一次回退重做回来。
 
         rows：回退**之前**那一整串答案（含被截掉的那几条）—— 调用方存着的那份。
@@ -2111,6 +2436,7 @@ class Game:
         if not isinstance(rows, (list, tuple)) or not rows:
             return False
         self.redo_rows = [dict(r) for r in rows]
+        self.redo_actions = [dict(r) for r in (actions or [])]
         return True
 
     def replay_dict(self):
@@ -2121,6 +2447,7 @@ class Game:
         d["format"] = "pvsp-replay/1"
         d["rules"] = dict(self.record.get("rules") or {})
         d["answers"] = list(self.record.get("answers") or [])
+        d["actions"] = [dict(r) for r in (self.record.get("actions") or [])]
         d["final"] = {
             "round": self.round,
             "winner": (self.winner.idx if self.winner is not None else None),
@@ -2152,6 +2479,30 @@ class Game:
         return out
 
     # ---------- 四个阶段 ----------
+    def _play_round_body(self):
+        """一个回合的四个阶段（从 run 里拆出来，好让 GameOverNow 单独打断）。"""
+        self._phase = "prep"
+        self.phase_prep()
+        if self.check_end():
+            return
+        self._phase = "choose"
+        self.phase_choose()
+        self._phase = "bluff"
+        self.phase_bluff()
+        self._phase = "settle"
+        self.phase_settle()
+        # 【v0.47】结算完立刻自检：计划表里不许留上一回合的幽灵条目
+        #   （本回合刚死的人 field 仍在，不算幽灵 —— 判据见方法注释）。
+        self._audit_plans_after_settle()
+        self.check_end()
+        # 【v0.76】一回合走完 → 通知外面存一次档（中途崩了还能捞回来）。
+        #   ★ 放在 check_end 之后：最后一回合也要存，否则"打赢了却没录像"。
+        if self.on_round_end is not None:
+            try:
+                self.on_round_end(self)
+            except Exception:       # noqa: BLE001 —— 见 __init__ 里的说明
+                pass
+
     def run(self):
         self.say("《植物斗争》%d 人局开始！（规则见 游戏规则总结.txt）" % len(self.players))
         # 【v0.22】开局种子必须公示 —— 不然战报上"第一回合就有人出得起杨桃"
@@ -2168,27 +2519,11 @@ class Game:
             self.say("")
             self.say("================ 第 %d 回合 ================" % self.round)
             # 【v0.76】阶段名只喂给录像，用来把答案切段（回退按"回合+阶段"定位）。
-            self._phase = "prep"
-            self.phase_prep()
-            if self.check_end():
+            try:
+                self._play_round_body()
+            except GameOverNow:
+                # 【1.1.0】投降 / tb草 让胜负当场定下来：不再继续本回合。
                 break
-            self._phase = "choose"
-            self.phase_choose()
-            self._phase = "bluff"
-            self.phase_bluff()
-            self._phase = "settle"
-            self.phase_settle()
-            # 【v0.47】结算完立刻自检：计划表里不许留上一回合的幽灵条目
-            #   （本回合刚死的人 field 仍在，不算幽灵 —— 判据见方法注释）。
-            self._audit_plans_after_settle()
-            self.check_end()
-            # 【v0.76】一回合走完 → 通知外面存一次档（中途崩了还能捞回来）。
-            #   ★ 放在 check_end 之后：最后一回合也要存，否则"打赢了却没录像"。
-            if self.on_round_end is not None:
-                try:
-                    self.on_round_end(self)
-                except Exception:       # noqa: BLE001 —— 见 __init__ 里的说明
-                    pass
         if not self.over:
             # ★【v0.83.5】平局也是"一局结束"：以前只 say 不置 over，
             #   客户端 / 录像的结束判据是 over（见 state() 的 winner/winners），
@@ -4928,9 +5263,10 @@ class Game:
         ★ 顺序 = 座位序。要结算顺序的地方自己再套 `_attack_order`。
         """
         out = [p for p in self.players
-               if p in self.released and p.alive and p.field is not None]
+               if p in self.released and p.alive and p.field is not None
+               and p not in self.instant_dead and not p.retired]
         for ow in self._hook_act_map():
-            if ow in out or not ow.alive:
+            if ow in out or not ow.alive or ow in self.instant_dead or ow.retired:
                 continue
             f = ow.field
             if f is None or getattr(f, "cut_gone", False) \
@@ -7153,6 +7489,9 @@ class Game:
           本株对其他目标 —— 单挑局多发打同一人，就是这条规则的主场。
         """
         attacker = p.field
+        # 【1.1.0】投降 / tb草：本回合一切结算中止 —— 连"死了也能出手"也不给。
+        if p in self.instant_dead or getattr(p, "retired", False):
+            return
         # ★【v0.70】这株植物【本身不存在】→ 不出手。
         #   成[空]（inert，被[聚电]/[毁灭]等）和已被切除（cut_gone）都是"不存在"。
         #   ⚠️ 原来【没有这一行】：用户 2026-10-26 的四人局实测，被聚电成[空]的

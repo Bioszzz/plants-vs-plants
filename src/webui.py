@@ -376,7 +376,7 @@ def build_catalog():
         items.append({
             "name": n, "desc": s.desc, "line": s.line(),
             # 编号（原稿称"序列"）：no=完整编号（如"45"），no_prefix=耗种段（如"4"）。
-            # 留空 = 编号未确认（目前只剩辣椒），只能按名称搜。
+            # 留空 = 编号未确认，只能按名称搜。
             "no": s.no, "no_prefix": _no_prefix(s.no),
             "cost_seed": s.cost_seed, "cost_hp": s.cost_hp,
             "attr": a.attr, "bao": a.bao, "lian": a.lian, "san": a.san,
@@ -545,6 +545,7 @@ class Mirror:
         with self._lock:
             d = dict(data)
             d["answers"] = [dict(r) for r in (data.get("answers") or [])]
+            d["actions"] = [dict(r) for r in (data.get("actions") or [])]
             self.data = d
             self.shown = 0
             self._state = None
@@ -562,6 +563,23 @@ class Mirror:
                 with self._lock:
                     self._state = st
                 self.bus.push({"type": "state", "state": st})
+        self._schedule()
+
+    def action(self, row):
+        """【1.1.0】收到一条即时动作增量（投降 / tb草）→ 本地重算用。"""
+        if not isinstance(row, dict):
+            return
+        with self._lock:
+            if self.data is None:
+                return
+            acts = self.data.setdefault("actions", [])
+            seq = row.get("seq")
+            for a in acts:
+                if (a.get("seq") == seq and a.get("who") == row.get("who")
+                        and a.get("r") == row.get("r")
+                        and (a.get("act") or {}) == (row.get("act") or {})):
+                    return
+            acts.append(dict(row))
         self._schedule()
 
     def rows(self, add):
@@ -883,6 +901,12 @@ class Bridge:
                             continue
                     self.mirror.rows(m.get("rows") or [])
                     continue
+                if _t == "rep_action":
+                    with self._lock:
+                        if cid != self._conn_id:
+                            continue
+                    self.mirror.action(m.get("action") or {})
+                    continue
                 if _t == "end":
                     # 先把最后一批答案算完、战报补齐，再让前端显示结束面板
                     self.mirror.finish()
@@ -927,6 +951,20 @@ class Bridge:
             return False, "尚未连接服务器"
         try:
             netproto.send_msg(sock, {"type": "answer", "value": value})
+        except OSError as e:
+            return False, "发送失败：%s" % e
+        return True, None
+
+    def send_action(self, action):
+        """【1.1.0】把随时动作（投降 / tb草）发给服务端。"""
+        with self._lock:
+            sock = self._sock
+        if sock is None:
+            return False, "尚未连接服务器"
+        if not isinstance(action, dict) or not action.get("type"):
+            return False, "动作格式不对"
+        try:
+            netproto.send_msg(sock, {"type": "action", "action": action})
         except OSError as e:
             return False, "发送失败：%s" % e
         return True, None
@@ -1451,6 +1489,11 @@ class Handler(BaseHTTPRequestHandler):
             ok, err = self.bridge.send_answer(body.get("value"))
             if ok:
                 self.bus.clear_pending()
+            return self._json({"ok": ok, "err": err})
+
+        if path == "/api/action":
+            # 【1.1.0】投降 / tb草 这类随时动作
+            ok, err = self.bridge.send_action(body.get("action") if isinstance(body, dict) else None)
             return self._json({"ok": ok, "err": err})
 
         self.send_error(404)

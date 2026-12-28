@@ -1286,3 +1286,21 @@ details.adv > summary:hover { color: var(--text); }
 [data-theme="obsidian"] select {
   accent-color: #a882ff;
 }
+
+/* ===== 【1.1.0】投降表决 / tb草 ===== */
+.surr-card { max-width: 420px; text-align: center; }
+.surr-title { font-size: 17px; letter-spacing: 2px; margin: 0 0 4px; }
+.surr-icons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 16px 0 14px; }
+.surr-ic { position: relative; display: flex; flex-direction: column; align-items: center;
+  gap: 4px; font-size: 12px; color: var(--text-dim, #9aa7a1); min-width: 56px; }
+.surr-ic .av { width: 42px; height: 42px; border-radius: 50%; display: flex;
+  align-items: center; justify-content: center; font-weight: 700; font-size: 16px;
+  background: #2b3a33; border: 2px solid #4a5e54; color: #cfe0d6; }
+.surr-ic.ok .av { background: #22453a; border-color: #4fd39b; color: #9ff0cb; }
+.surr-ic .tick { position: absolute; top: -3px; right: 4px; width: 17px; height: 17px;
+  border-radius: 50%; background: #3fbf85; color: #10231b; font-size: 11px;
+  line-height: 17px; font-weight: 800; box-shadow: 0 0 0 2px #18221d; }
+.surr-ic.no .av { opacity: .6; }
+.surr-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.chip.dangerous { color: #ff9d9d; }
+.chip.dangerous:hover { background: rgba(200, 60, 60, .18); }

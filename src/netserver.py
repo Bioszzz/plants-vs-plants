@@ -109,6 +109,7 @@ class RemoteController(Controller):
         self._join_ev = threading.Event()
         self._reader = netproto.Reader(sock)
         self._inbox = queue.Queue()
+        self._actions = queue.Queue()    # 【1.1.0】随时动作（投降 / tb草）
         self._q = None       # 当前待答的问题
         self._dead = False
         self._lost = threading.Event()   # 读线程已见 EOF / 发送失败：连接确实断了
@@ -159,6 +160,15 @@ class RemoteController(Controller):
             #   塞进 _inbox 会被 poll 当无关消息丢掉。
             if isinstance(m, dict) and m.get("type") == "prefs":
                 self.apply_prefs(m)
+                continue
+            # 【1.1.0】随时动作（投降 / tb草）：不进 _inbox（poll 只认 answer），
+            #   由引擎在等答案期间通过 poll_action() 取走。
+            if isinstance(m, dict) and m.get("type") == "action":
+                act = m.get("action")
+                if isinstance(act, dict):
+                    self._actions.put(act)
+                elif isinstance(act, str):
+                    self._actions.put({"type": act})
                 continue
             self._inbox.put(m)
 
@@ -257,6 +267,22 @@ class RemoteController(Controller):
         """本轮没他的决策要做 → 让客户端把界面切成"等待他人"，别干瞪着旧面板。"""
         self._send({"type": "wait", "text": text})
 
+    # ---------- 【1.1.0】随时动作 / 结构化事件 ----------
+    def poll_action(self):
+        try:
+            return self._actions.get_nowait()
+        except queue.Empty:
+            return None
+
+    def event(self, obj):
+        """结构化事件（投降提案 / 结果等）：即使服务器友好也照发。"""
+        if self._dead:
+            return
+        try:
+            self._send(obj)
+        except (OSError, ConnectionError):
+            pass
+
     # ---------- 批量决策协议 ----------
     def dispatch(self, q):
         self._drop_stale_answers()   # 丢掉上一轮残留的重复提交（防连点）
@@ -310,6 +336,12 @@ class RemoteController(Controller):
           （清了就等于把"人已经断了"这件事一起丢掉）。
         """
         self._drop_stale_answers()
+        # 【1.1.0】回溯后旧时间线上的即时动作也作废
+        while True:
+            try:
+                self._actions.get_nowait()
+            except queue.Empty:
+                break
 
 
 class ConsoleObserver(Observer):
@@ -509,6 +541,7 @@ class Room:
         #   ★ 一旦有人答了新题（_push_rows 收到新行）就整摞清掉：
         #     那时"未来"已经变了，重做回去等于放出另一条时间线。
         self._undo_stack = []
+        self._undo_actions_stack = []
 
     def request_undo(self, at=None):
         """【v0.76】请把这一局退回「第 at 回合开始」（at=None = 本回合，0 = 从开局重来）。
@@ -542,11 +575,17 @@ class Room:
         with self._lock:
             g, st = self.game, self.state
             rows = list(self._undo_stack[-1]) if self._undo_stack else None
+            actions = None
+            if rows is not None:
+                if self._undo_actions_stack:
+                    actions = list(self._undo_actions_stack[-1])
+                else:
+                    actions = []
         if g is None or st != "playing":
             return False, "现在没有正在进行的对局"
         if not rows:
             return False, "没有可以重做的回退（回退之后已经有人答过新题，就没法重做了）"
-        if not g.request_redo(rows):
+        if not g.request_redo(rows, actions):
             return False, "重做请求没被引擎收下（答案为空？）"
         return True, None
 
@@ -649,6 +688,7 @@ class Room:
             #     所以重做本身不会把自己的栈清掉。
             if rows and self._undo_stack:
                 self._undo_stack = []
+                self._undo_actions_stack = []
         targets = [c for c in cs
                    if isinstance(c, RemoteController) and c.needs_rows]
         if not targets:
@@ -658,6 +698,23 @@ class Room:
                 c._send({"type": "rep_rows", "rows": rows})
             except (OSError, ConnectionError):
                 pass
+
+    def _push_action(self, actions):
+        """【1.1.0】即时动作增量 → 推给需要自己算的客户端（镜像 / 自动录像）。"""
+        if not actions:
+            return
+        with self._lock:
+            cs = list(self._controllers or [])
+            if self._undo_stack:
+                self._undo_stack = []
+                self._undo_actions_stack = []
+        for c in cs:
+            if isinstance(c, RemoteController) and c.needs_rows:
+                for a in actions:
+                    try:
+                        c._send({"type": "rep_action", "action": dict(a)})
+                    except (OSError, ConnectionError):
+                        pass
 
     def _save_replay(self, game, running=False, aborted=False):
         """把这一局的录像写到 `.userdata/对局录像/<room_id>/`，返回相对路径（失败返回 None）。
@@ -916,6 +973,7 @@ class Room:
             self.record = bool(self.record_default if record is None else record)
             # 【v0.77.1】新的一局开始 → 上一局的重做点全作废（答案串已经换了）
             self._undo_stack = []
+            self._undo_actions_stack = []
             self.joined = 0
             self.winner, self.error = None, ""
             self.winners = []
@@ -1064,6 +1122,19 @@ class Room:
                 return "%s(%d号)" % (ctrl.custom, ctrl.idx)
             return "player%d" % ctrl.idx
 
+        def _broadcast_sys(text, exclude=None):
+            """【1.1.0】把连接类消息广播给房间里所有已连上的玩家（结构化事件，
+            服务器友好模式下也不会被压掉）。失败吞掉，绝不许带崩房间。"""
+            for c in list(controllers):
+                if c is exclude or not isinstance(c, RemoteController):
+                    continue
+                if c.is_lost():
+                    continue
+                try:
+                    c.event({"type": "sysmsg", "text": text})
+                except Exception:       # noqa: BLE001
+                    pass
+
         def drop_waiting(ctrl):
             """等待阶段断开的客户端：立刻释放座位、更新人数，别留僵尸占位。"""
             try:
@@ -1080,6 +1151,8 @@ class Room:
                 self.joined = len(controllers)
             self.bus.emit("%s 已断开（%d/%d）" % (
                 _player_label(ctrl), len(controllers), humans))
+            _broadcast_sys("—— %s 已断开（%d/%d）——" % (
+                _player_label(ctrl), len(controllers), humans), exclude=ctrl)
             self._emit()
 
         try:
@@ -1159,6 +1232,10 @@ class Room:
                 self.bus.emit("%s 已连接（%d/%d）%s" % (
                     _player_label(ctrl), len(controllers), humans,
                     ("· 来自 " + ctrl.addr) if ctrl.addr else ""))
+                _broadcast_sys("—— %s %s（%d/%d）——" % (
+                    _player_label(ctrl),
+                    "重新连接" if ctrl.reclaimed else "已连接",
+                    len(controllers), humans), exclude=ctrl)
                 self._emit()
         except OSError:
             return self._finish(error="监听被中断")
@@ -1253,6 +1330,7 @@ class Room:
         # ★ 必须用同一个 rng 种子重建，否则快进出来的是另一局。
         # ==========================================================
         undo_rows = None       # None = 从头开始；list = 快进用的录像
+        undo_actions = None    # 【1.1.0】快进段里的即时动作（投降 / tb草）
         replay_seed = None
         # 【v0.77.1】None = "由房间规则「全神贯注」决定"（新开一局一律如此）；
         #   续玩老录像时才用录像里那个值，否则当年锁定的局重放不出来。
@@ -1262,6 +1340,7 @@ class Room:
             # 【v0.76】续玩 = "把整份录像当回退目标"：同一套快进逻辑，
             #   只是 carry 是全部答案，所以快进到录像截止处就轮到真人。
             undo_rows = [dict(r) for r in (resume.get("answers") or [])]
+            undo_actions = [dict(r) for r in (resume.get("actions") or [])]
             replay_seed = int(resume["rng_seed"])
             # ★ 老录像（v0.77 及以前）没有 focus 规则，只有 duel_auto 这个字段
             #   —— 它记的正是当年那个值，原样交回去才对得上。
@@ -1283,7 +1362,10 @@ class Room:
             # 【v0.76】把"保留的历史答案"直接带进新录像，并让录制跳过它们 ——
             #   不跳过就会把快进的那批再记一遍，每回退一次录像翻一倍，
             #   快进时又吃翻倍的答案 → 回合数 1-2-4-8 地往后跳。
-            game.start_record(carry=undo_rows)
+            game.start_record(carry=undo_rows, carry_actions=undo_actions)
+            if undo_rows is not None:
+                game._history_actions = [dict(r) for r in (undo_actions or [])]
+                game._history_action_i = 0
             # 【v0.76】每回合自动存一次（覆盖写「进行中.json」）——
             #   崩溃 / 强杀进程时局末那次不会执行，靠它兜住，最坏只丢半回合。
             #   ★ 关掉落盘时这里也不挂：钩子一挂就会写文件。
@@ -1291,6 +1373,7 @@ class Room:
                 game.on_round_end = self._autosave
             # 【v0.76】增量答案 → 推给「服务器友好 / 自动录像」的客户端。
             game.on_answers = self._push_rows
+            game.on_actions = self._push_action
             if replay_seed is None:
                 replay_seed = game.rng_seed        # 第一局：把生成的种子记下来
             if undo_rows is not None:
@@ -1318,9 +1401,12 @@ class Room:
                 _is_redo = isinstance(_u, RedoRequest)
                 if _is_redo:
                     undo_rows = [dict(r) for r in _u.rows]
+                    undo_actions = [dict(r) for r in (_u.actions or [])]
                     with self._lock:
                         if self._undo_stack:
                             self._undo_stack.pop()      # 这个重做点用掉了
+                            if self._undo_actions_stack:
+                                self._undo_actions_stack.pop()
                     _target = int(undo_rows[-1].get("r", 1) or 1) if undo_rows else 0
                 else:
                     # 算"退到哪"：目标是"第 N 回合开始" → 只留 r < N 的答案。
@@ -1331,12 +1417,17 @@ class Room:
                         _target = game.round
                     _target = max(0, min(_target, game.round))
                     rows = game.record.get("answers") or []
+                    acts = game.record.get("actions") or []
                     keep = [r for r in rows if r.get("r", 0) < _target]
+                    keep_acts = [a for a in acts if a.get("r", 0) < _target]
                     # 【v0.77.1】真截掉了东西才记重做点（没截 = 本来就在本回合开始）
                     if len(keep) < len(rows):
                         with self._lock:
                             self._undo_stack.append([dict(r) for r in rows])
+                            self._undo_actions_stack.append(
+                                [dict(a) for a in acts])
                     undo_rows = keep
+                    undo_actions = keep_acts
                 # 客户端手里那段战报已经播出去了（没法撤回）→ 索性清空重播。
                 # 重播走的是同一条广播通道，只是速度快得多（没人等待）。
                 if _is_redo:
@@ -1363,6 +1454,16 @@ class Room:
             except (ConnectionError, OSError) as e:
                 aborted = True
                 self.bus.emit("—— 对局中止：%s ——" % e)
+                # 【1.1.0】把断开消息广播给还在线的其他人
+                for c in list(controllers):
+                    if (isinstance(c, RemoteController) and not c.is_lost()
+                            and getattr(c, "idx", None) is not None
+                            and ("player%d" % c.idx) not in str(e)):
+                        try:
+                            c.event({"type": "sysmsg",
+                                     "text": "—— 有玩家断开连接，对局中止：%s ——" % e})
+                        except Exception:       # noqa: BLE001
+                            pass
                 break
             except Exception as e:      # noqa: BLE001 —— 兜底见下面的说明
                 # 【v0.46】★★ 引擎里任何非 IO 异常都【不许让游戏线程静默死掉】。

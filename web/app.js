@@ -55,6 +55,23 @@ let TEAM_SIG = '';
 //   （否则 runPlant 画题时 lastState 还是旧/空的，生命/种子会被露出来）。
 let BLIND_SIG = null;
 
+/* ================= 【1.1.0】投降表决 / tb草 =================
+   投降：点「投降」发起提案；同队所有存活成员都同意（弹窗里点同意）后，
+   服务端让全队立刻死亡退出。SURR_PROP 是服务端推来的当前提案：
+     { members:[idx...], approvals:[idx...], initiator:idx }
+   tb草：本机成功投降次数（options 的 surrender.count）满 100 才在图鉴末尾
+   解锁，对局顶栏也才出现 tb草 入口。点它 = 自己立刻死亡、本回合结算中止。 */
+const SURR_NS = 'surrender';
+const TB_NEED = 100;
+let SURR_PROP = null;
+
+function surrCount() {
+  const raw = (typeof optGet === 'function' ? optGet(SURR_NS) : null) || {};
+  const n = Number(raw.count);
+  return isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+function tbUnlocked() { return surrCount() >= TB_NEED; }
+
 /* 【v0.74】触屏判定。
    ★ 为什么要它：这套界面的简介是「悬停浮层」（#ptip），手指没有悬停 ——
      iOS/Android 上一点卡片，pointerover 和 click 会连着触发，
@@ -352,6 +369,15 @@ function onEvent(ev) {
   if (ev.state) renderBoard(ev.state);
   if (ev.type === 'hello') return onHello(ev);
   if (ev.type === 'msg') { addLog(ev.text); return; }
+  if (ev.type === 'sysmsg') {
+    // 【1.1.0】连接 / 断开类广播（所有玩家都能看到；和聊天框无关）
+    if (ev.text) addLog(ev.text);
+    return;
+  }
+  if (ev.type === 'surrender_prop' || ev.type === 'surrender_cancel'
+      || ev.type === 'surrender_ok') {
+    return onSurrenderEvent(ev);
+  }
   // 【v0.76】回退：服务端把这一局从头重播，前端必须先清空战报，
   //   否则旧的那份和新播的那份会并排躺着，看起来像打了两遍。
   if (ev.type === 'reset') {
@@ -386,6 +412,7 @@ function onConn(ev) {
     resetBoard();                       // 新连接就是新的一局，别留着上一局的东西
     setDeckTitle('你的操作');
     showWait('已连接，等待对局开始……');
+    updateActionButtons();
   } else {
     $('srv-chip').classList.add('hidden');
     $('btn-disc').classList.add('hidden');
@@ -397,6 +424,9 @@ function onConn(ev) {
     }
     MODE = 'connect';
     $('me-chip').textContent = '未连接';
+    SURR_PROP = null;
+    renderSurrenderBox();
+    updateActionButtons();
     showConnect(ev.text || '');
   }
 }
@@ -435,6 +465,9 @@ function resetBoard() {
   BLIND_SIG = null;      // 盲人签名归零，新局第一帧 state 会按规则补画题面
   CUR_ASK = null;
   RING_PICK = null;
+  SURR_PROP = null;
+  renderSurrenderBox();
+  updateActionButtons();
 }
 
 function showConnect(msg) {
@@ -826,11 +859,14 @@ function renderBoard(st) {
   if (mine) {
     if (MY_ALIVE && !mine.alive) {          // 这一回合我出局了
       busy = false;
+      SURR_PROP = null;
+      renderSurrenderBox();
       showSpectate();
     }
     MY_ALIVE = !!mine.alive;
     updateMeChip();
   }
+  updateActionButtons();
   const box = $('players');
   box.innerHTML = '';
   st.players.forEach(p => {
@@ -2375,6 +2411,146 @@ function onWait(text) {
   if (!busy) showWait(text); else showWait();
 }
 
+/* ---------- 【1.1.0】投降 / tb草 ---------- */
+function inLiveMatch() {
+  return connected && MODE === 'play' && MY_ALIVE;
+}
+
+function updateActionButtons() {
+  const live = inLiveMatch();
+  const sb = $('btn-surrender');
+  if (sb) {
+    sb.classList.toggle('hidden', !live);
+    if (SURR_PROP && (SURR_PROP.members || []).indexOf(ME) >= 0) {
+      sb.textContent = '🏳 投降 ' + (SURR_PROP.approvals || []).length +
+                       '/' + (SURR_PROP.members || []).length;
+    } else {
+      sb.textContent = '🏳 投降';
+    }
+    sb.disabled = !!(SURR_PROP && (SURR_PROP.members || []).indexOf(ME) >= 0 &&
+                     (SURR_PROP.approvals || []).indexOf(ME) >= 0);
+  }
+  const tb = $('btn-tb');
+  if (tb) {
+    tb.classList.toggle('hidden', !(live && tbUnlocked()));
+    tb.disabled = false;
+  }
+}
+
+function postAction(act) {
+  fetch('/api/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: act })
+  }).then(r => r.json()).then(d => {
+    if (!d || !d.ok) addLog('（操作没送到服务端：' + ((d && d.err) || '未知原因') + '）');
+  }).catch(() => addLog('（操作没送到服务端）'));
+}
+
+function onSurrenderEvent(ev) {
+  if (ev.type === 'surrender_prop') {
+    // 只记录跟我有关的提案（服务端只发给同队成员）
+    if ((ev.members || []).indexOf(ME) >= 0) {
+      SURR_PROP = ev;
+      renderSurrenderBox();
+    }
+  } else if (ev.type === 'surrender_cancel') {
+    if (!SURR_PROP || (ev.members || []).indexOf(ME) >= 0) {
+      SURR_PROP = null;
+      renderSurrenderBox();
+    }
+  } else if (ev.type === 'surrender_ok') {
+    const mine = (ev.members || []).indexOf(ME) >= 0;
+    SURR_PROP = null;
+    renderSurrenderBox();
+    if (mine) {
+      // 成功投降 → 本机累计次数 +1（满 100 在图鉴末尾解锁 tb草）
+      const n = surrCount() + 1;
+      try { optSet(SURR_NS, { count: n }); } catch (_) {}
+    }
+  }
+  updateActionButtons();
+}
+
+function renderSurrenderBox() {
+  const box = $('surrender-box');
+  if (!box) return;
+  const mine = SURR_PROP && (SURR_PROP.members || []).indexOf(ME) >= 0 &&
+               inLiveMatch();
+  if (!mine) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const st = lastState || {};
+  const byIdx = {};
+  (st.players || []).forEach(p => { byIdx[p.idx] = p; });
+  const appr = SURR_PROP.approvals || [];
+  const members = SURR_PROP.members || [];
+  const ini = SURR_PROP.initiator;
+  const iniName = (byIdx[ini] && (byIdx[ini].name_tag || byIdx[ini].name)) || ('player' + ini);
+  $('surr-sub').textContent = (ini === ME ? '你发起了投降' : (iniName + ' 发起投降')) +
+    ' —— 全队 ' + members.length + ' 名存活成员全部同意后，全队立刻死亡并退出游戏';
+  let h = '';
+  members.forEach(i => {
+    const p = byIdx[i] || {};
+    const nm = p.name || p.name_tag || ('player' + i);
+    const ok = appr.indexOf(i) >= 0;
+    h += '<div class="surr-ic' + (ok ? ' ok' : '') + '" title="' + esc(nm) + '">' +
+         '<span class="av">' + esc(String(nm).charAt(0) || '?') + '</span>' +
+         (ok ? '<span class="tick">✓</span>' : '') +
+         '<span>' + esc(nm) + (i === ME ? '（你）' : '') + '</span></div>';
+  });
+  $('surr-icons').innerHTML = h;
+  let b = '';
+  if (appr.indexOf(ME) >= 0) {
+    b = '<div class="hint">你已同意，等待队友…</div>';
+  } else {
+    b = '<button class="btn primary" id="surr-agree">同意投降</button>' +
+        '<button class="btn" id="surr-refuse">拒绝</button>';
+  }
+  $('surr-btns').innerHTML = b;
+  const ag = $('surr-agree'), rf = $('surr-refuse');
+  if (ag) ag.onclick = () => { ag.disabled = true; postAction({ type: 'surrender' }); };
+  if (rf) rf.onclick = () => { rf.disabled = true; postAction({ type: 'surrender_refuse' }); };
+}
+
+function doSurrenderClick() {
+  if (!inLiveMatch()) return;
+  if (SURR_PROP && (SURR_PROP.members || []).indexOf(ME) >= 0) {
+    if ((SURR_PROP.approvals || []).indexOf(ME) >= 0) return;
+    postAction({ type: 'surrender' });
+    return;
+  }
+  const teamSize = myTeamMembers().length;
+  const msg = teamSize <= 1
+    ? '确定投降？你会立刻死亡并退出游戏。'
+    : '发起投降？需要本队所有 ' + teamSize + ' 名存活成员全部同意，' +
+      '全队才会立刻死亡退出游戏。';
+  if (!window.confirm(msg)) return;
+  postAction({ type: 'surrender' });
+}
+
+function myTeamMembers() {
+  const st = lastState;
+  if (!st || !st.players || !ME) return [];
+  const me = st.players.find(p => p.idx === ME);
+  if (!me) return [];
+  return st.players.filter(p => p.alive && p.team === me.team).map(p => p.idx);
+}
+
+function doTbClick() {
+  if (!inLiveMatch() || !tbUnlocked()) return;
+  if (!window.confirm('确定点击 tb草？\n\n你会立刻死亡，本回合属于你的一切结算全部中止。')) return;
+  const b = $('btn-tb');
+  if (b) b.disabled = true;
+  postAction({ type: 'tb' });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const sb = $('btn-surrender');
+  if (sb) sb.onclick = doSurrenderClick;
+  const tb = $('btn-tb');
+  if (tb) tb.onclick = doTbClick;
+});
+
 /* 从最近一帧场面里取"名字(编号)" —— 结束消息只带 idx，名字得自己查。 */
 function nameOf(idx) {
   const st = lastState;
@@ -2389,6 +2565,8 @@ function nameOf(idx) {
 function showOver(ev) {
   MODE = 'over';
   busy = true;
+  SURR_PROP = null;
+  renderSurrenderBox();
   setRingPick(null);      // 【v0.36】结束了 → 环退回只读
   // 【v0.45】获胜者可能是【一队人】（同一队友链共同获胜）→ 优先读 winners。
   const wins = (ev.winners && ev.winners.length) ? ev.winners
@@ -2432,6 +2610,7 @@ function showOver(ev) {
     showConnect('');
   };
   addLog(ev.text || '游戏结束');
+  updateActionButtons();
 }
 
 /* 战绩表用玩家名作键（服务端也是），这里取"我"的显示名。 */

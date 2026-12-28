@@ -68,7 +68,7 @@
   }
   function artStyle(name) { return 'background: hsl(' + hueOf(name) + ', 42%, 62%)'; }
 
-  /* 编号排序：'01'→1、'45'→45、'151'→151；没编号的（辣椒）排最后 */
+  /* 编号排序：'01'→1、'45'→45、'151'→151；没编号的排最后 */
   function noKey(p) {
     var n = parseInt(p.no, 10);
     return isNaN(n) ? 99999 : n;
@@ -100,6 +100,17 @@
       // ★ /api/catalog 外面还包了一层：{plants: [...], rule_options: [...]}
       //   （rule_options 是给试玩台画规则勾选框的，图鉴用不到）
       CATALOG = Array.isArray(d) ? d : ((d && d.plants) || []);
+      // 【1.1.0】tb草：本机成功投降满 100 次才在图鉴最末尾解锁（不写进发行目录）。
+      try {
+        var sc = (typeof optGet === 'function' ? optGet('surrender') : null) || {};
+        if ((Number(sc.count) || 0) >= 100 && !CATALOG.some(function (p) { return p.name === 'tb草'; })) {
+          CATALOG.push({
+            name: 'tb草', no: '', cost_seed: 0, cost_hp: 0, attr: null, fang: 0,
+            desc: '可随时点击。点击者立刻死亡，本回合属于他的一切结算全部中止。',
+            _tb: true
+          });
+        }
+      } catch (_) {}
       finish();
     }).catch(function (e) {
       failed = 'catalog：' + e; finish();
@@ -174,6 +185,10 @@
 
   /* ---------- 详情 ---------- */
   function chips(p) {
+    if (p && p._tb) {
+      return '<span class="cx-chip">解锁条件 <b>成功投降 100 次</b></span>' +
+             '<span class="cx-chip">类型 <b>彩蛋</b></span>';
+    }
     var out = ['<span class="cx-chip">耗种 <b>' + esc(p.cost_seed) + '</b></span>'];
     if (p.cost_hp) out.push('<span class="cx-chip">耗命 <b>' + (p.cost_hp / 2) + ' 条</b></span>');
     if (p.attr) {
