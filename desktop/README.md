@@ -45,10 +45,16 @@
   页面里点「退出」/ 进程崩溃 → 壳检测到进程退出 → 状态变「已停止」、清理该实例标签、必要时回首页。
 - **停止**按钮才会结束实例进程并删端口文件；停止后保留记录，可「重开」（复用同序号与同端口）或「移除」。
 
-## 怎么跟四个入口配合
+## 怎么跟五个入口配合
 
 - 启动参数：`src/webui.py --port 8000 --no-browser`、`src/netserver.py`（无参=控制台模式）、
-  `playtest.py --port 8300 --no-browser`、`codex_server.py --port 8400 --no-browser`
+  `playtest.py --port 8300 --no-browser`、`codex_server.py --port 8400 --no-browser`、
+  `新手教程/start_demo.py --port 8820 --no-browser`（电系道馆 / 新手教程 Demo）
+  - 新手教程的 `start_demo.py` 不会写端口文件：壳自己 `bind(127.0.0.1:0)` 挑一个空闲端口用 `--port` 传给它，
+    再靠 `GET /api/ping` 确认就绪（重开沿用上次端口）；页面里找馆主开打时它自己再起 `netserver` + `webui`
+    两个子进程，离开道馆时自己回收。
+  - 停止/退出时对新手教程实例用 `taskkill /PID <pid> /T /F` 按壳拉起的那个 PID 杀整棵进程树，
+    避免只杀 `start_demo.py` 留下 `netserver` / `webui` 孤儿（仍不按映像名扫）。
   （端口被占各自 script 的 pick_port 会后移，所以多开不会撞）
 - **实例级端口文件**：壳给每个子进程设环境变量 `PVP_PORT_TAG=<入口>-<壳PID>-<序号>`（如 `webui-12345-2`），
   `paths.write_port` 看到它就写 `.cache/port-<tag>.txt`（`port-webui-12345-2.txt`），壳读的也是这份。
@@ -94,7 +100,8 @@
     `document.documentElement` 可能还是 null。业务页现在同步读本机服务 `GET /api/skin`（读
     `.cache/desktop-skin.txt`）并在 DOM 就绪后补写 `data-theme`，换肤后刷新/跳转不会再回默认绿。
     新加本机 HTTP 服务时记得也挂上 `/api/skin`（见 paths.desktop_skin()）。
-13. **首页默认缩放与窗口图标状态**：默认 150%（`.cache/desktop-zoom.txt`；量程存 `.cache/desktop-zoom-range.txt`，默认 50%–200%、可在 25%–400% 内自定义，步进 5%），
+13. **新手教程入口的子进程与端口**：`start_demo.py` 开打后会再拉起 `netserver` / `webui`，直接 `child.kill()` 只死父进程，两个子进程会留在后台占端口；停止和退出统一走 `kill_entry_child`（Windows 上对新手教程用 `taskkill /T`）。另外它默认端口 8820 被占会自己后移、也不写端口文件，所以壳自己挑空闲端口用 `--port` 传进去，再用 `GET /api/ping` 等就绪，不能写死 8820 或等端口文件。
+14. **首页默认缩放与窗口图标状态**：默认 150%（`.cache/desktop-zoom.txt`；量程存 `.cache/desktop-zoom-range.txt`，默认 50%–200%、可在 25%–400% 内自定义，步进 5%），
     入口在设置页「高级设置 → 首页显示」，卡片里带实时缩放预览、滑杆/数字输入和量程按钮（点量程可改最小/最大与恢复默认量程）。
     **只缩放首页**；业务页、标签栏与设置页保持 100%。只对当前可见的首页 WebView 调 `zoom()`，切回首页时由
     `sync_visibility()` 补设。最大化图标不能只靠点击翻转：`App::sync_max_button()` 在 Resized 时用

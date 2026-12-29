@@ -189,7 +189,7 @@
   function injectHome() {
     var state = { instances: [] };
     var ready = false;
-    var LABELS = { webui: '客户端', host: '房主控制台', lab: '多开试玩台', codex: '植物图鉴' };
+    var LABELS = { webui: '客户端', host: '房主控制台', lab: '多开试玩台', codex: '植物图鉴', tutorial: '新手教程' };
     var STATE_TEXT = { starting: '启动中…', running: '运行中', stopped: '已停止', error: '启动失败' };
 
     function el(tag, cls, text) {
@@ -218,7 +218,7 @@
         if (!byEntry[it.entry]) byEntry[it.entry] = [];
         byEntry[it.entry].push(it);
       });
-      ['webui', 'host', 'lab', 'codex'].forEach(function (entry) {
+      ['webui', 'host', 'lab', 'codex', 'tutorial'].forEach(function (entry) {
         var box = document.getElementById('insts-' + entry);
         if (!box) return;
         box.textContent = '';

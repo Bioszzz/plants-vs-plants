@@ -5,7 +5,7 @@
 //!     所以不管切到哪个页面，这三个按钮永远在同一个位置。
 //!   · 每个标签的内容是另一个 WebView（叠在标签栏下方），非活动的 set_visible(false)。
 //!     标签切换只改可见性 —— 座位页的 SSE / 半局状态都留着，切回来还在。
-//!   · 首页（四张入口卡片 + 各入口的实例列表）是固定入口页，不可关闭；首页按实例显示端口、
+//!   · 首页（五张入口卡片 + 各入口的实例列表）是固定入口页，不可关闭；首页按实例显示端口、
 //!     运行中 / 启动中 / 已停止 / 失败，以及切过去 / 停止 / 重开 / 移除按钮（对齐安卓 POC）。
 //!
 //! 干的事：点「新开」→ 后台（无控制台窗口）用 python 拉起对应脚本 → 读 `.cache/port-<tag>.txt`
@@ -14,7 +14,7 @@
 //! 选「多开试玩台」时壳每 ~600ms 拉 `GET /api/lab/seats`，busy 从 false→true 那一刻给每个座位追加标签
 //! （规则照安卓 POC 壳：用户手动关掉的座位标签这局不再弹回来，停局也不关）。
 //!
-//! 用法：pvp-desktop.exe [--root <项目根>] [--entry webui|host|lab|codex]
+//! 用法：pvp-desktop.exe [--root <项目根>] [--entry webui|host|lab|codex|tutorial]
 //! 环境变量：PVP_PYTHON 指定 python；PVP_ROOT 指定项目根。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -97,6 +97,7 @@ enum Entry {
     Host,
     Lab,
     Codex,
+    Tutorial,
 }
 
 impl Entry {
@@ -106,6 +107,7 @@ impl Entry {
             "host" => Some(Entry::Host),
             "lab" => Some(Entry::Lab),
             "codex" => Some(Entry::Codex),
+            "tutorial" => Some(Entry::Tutorial),
             _ => None,
         }
     }
@@ -116,6 +118,7 @@ impl Entry {
             Entry::Host => "房主控制台",
             Entry::Lab => "多开试玩台",
             Entry::Codex => "植物图鉴",
+            Entry::Tutorial => "新手教程",
         }
     }
 
@@ -126,15 +129,17 @@ impl Entry {
             Entry::Host => "host",
             Entry::Lab => "lab",
             Entry::Codex => "codex",
+            Entry::Tutorial => "tutorial",
         }
     }
 
-    fn script(self) -> &'static str {
+    fn script_path(self) -> &'static str {
         match self {
-            Entry::Webui => "webui.py",
-            Entry::Host => "netserver.py",
-            Entry::Lab => "playtest.py",
-            Entry::Codex => "codex_server.py",
+            Entry::Webui => "src/webui.py",
+            Entry::Host => "src/netserver.py",
+            Entry::Lab => "src/playtest.py",
+            Entry::Codex => "src/codex_server.py",
+            Entry::Tutorial => "新手教程/start_demo.py",
         }
     }
 
@@ -144,10 +149,11 @@ impl Entry {
     fn script_args(self, port: Option<u16>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         match self {
-            Entry::Webui | Entry::Lab | Entry::Codex => {
+            Entry::Webui | Entry::Lab | Entry::Codex | Entry::Tutorial => {
                 let def = match self {
                     Entry::Webui => "8000",
                     Entry::Lab => "8300",
+                    Entry::Tutorial => "8820",
                     _ => "8400",
                 };
                 out.push("--port".to_string());
@@ -627,6 +633,67 @@ fn port_file_of(root: &Path, entry: Entry, seq: u32) -> PathBuf {
     root.join(".cache").join(format!("port-{}.txt", port_tag(entry, seq)))
 }
 
+/// 结束实例进程。新手教程的 start_demo.py 开打时会再拉起 netserver / webui 两个子进程，
+/// 只 kill 父进程会留下孤儿；Windows 上用 taskkill /T 按 PID 杀整棵进程树（仍只针对壳自己
+/// 拉起的那个 PID，不按映像名扫）。其它入口照旧直接 kill。
+fn kill_entry_child(entry: Entry, child: &mut Child) {
+    #[cfg(windows)]
+    if entry == Entry::Tutorial {
+        let pid = child.id().to_string();
+        let tk = if Path::new(r"C:\Windows\System32\taskkill.exe").is_file() {
+            r"C:\Windows\System32\taskkill.exe"
+        } else {
+            "taskkill"
+        };
+        let _ = Command::new(tk)
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        let _ = child.kill();
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = entry;
+    let _ = child.kill();
+}
+
+/// 给新手教程挑一个本机空闲端口（start_demo.py 本身不写端口文件，壳只能自己定并传 --port）。
+fn pick_free_port() -> Option<u16> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    l.local_addr().ok().map(|a| a.port())
+}
+
+/// 确认这个端口上的确是新版/旧版 start_demo.py 的 HTTP 服务（GET /api/ping）。
+fn tutorial_ping(port: u16) -> bool {
+    let addr = format!("127.0.0.1:{port}");
+    let Ok(sock) = addr.parse() else {
+        return false;
+    };
+    let Ok(mut s) = TcpStream::connect_timeout(&sock, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = s.set_write_timeout(Some(Duration::from_millis(400)));
+    let req = format!(
+        "GET /api/ping HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    let Some((head, body)) = buf.split_once("\r\n\r\n") else {
+        return false;
+    };
+    if !(head.starts_with("HTTP/1.0 200") || head.starts_with("HTTP/1.1 200")) {
+        return false;
+    }
+    body.contains("\"ok\": true") || body.contains("\"ok\":true")
+}
+
 fn spawn_entry_thread(
     req: u64,
     entry: Entry,
@@ -642,11 +709,20 @@ fn spawn_entry_thread(
         // 清掉上一次留下的端口文件，否则会把旧端口误当成这次的真实端口
         let _ = std::fs::remove_file(&port_file);
 
+        // 新手教程：start_demo.py 不写端口文件，壳自己挑一个空闲端口用 --port 传给它；
+        // 重开时沿用上次的端口。其它入口照旧靠脚本写 .cache/port-<tag>.txt。
+        let tutorial_port = if entry == Entry::Tutorial {
+            Some(reuse_port.unwrap_or_else(|| pick_free_port().unwrap_or(8820)))
+        } else {
+            None
+        };
+        let args_port = reuse_port.or(tutorial_port);
+
         let mut cmd = Command::new(&py);
-        let script_arg = format!("src/{}", entry.script());
+        let script_arg = entry.script_path();
         cmd.current_dir(&root)
             .arg(&script_arg)
-            .args(entry.script_args(reuse_port))
+            .args(entry.script_args(args_port))
             .env("PVP_PORT_TAG", &tag)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -678,7 +754,7 @@ fn spawn_entry_thread(
                     "{} 启动失败：进程提前退出（{}）。可在项目根目录手动运行 `python {}` 看报错",
                     entry.label(),
                     why,
-                    entry.script()
+                    entry.script_path()
                 );
                 let _ = proxy.send_event(UserEvent::EntryFailed { req, entry, seq, err });
                 return;
@@ -689,6 +765,12 @@ fn spawn_entry_thread(
                         got_port = Some(port);
                         break;
                     }
+                }
+            }
+            if let Some(port) = tutorial_port {
+                if port_open(port) && tutorial_ping(port) {
+                    got_port = Some(port);
+                    break;
                 }
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -705,7 +787,7 @@ fn spawn_entry_thread(
                 });
             }
             None => {
-                let _ = child.kill();
+                kill_entry_child(entry, &mut child);
                 let err = format!("{} #{} 启动超时（20 秒内没等到端口）", entry.label(), seq);
                 let _ = proxy.send_event(UserEvent::EntryFailed { req, entry, seq, err });
             }
@@ -2214,8 +2296,8 @@ impl App {
             let inst = &mut self.instances[idx];
             inst.req = None;
             if let Some(mut c) = inst.child.take() {
-                // 只 kill 自己拉起的子进程，不 wait（同步等会卡事件循环），更不能按映像名全杀
-                let _ = c.kill();
+                // 只结束自己拉起的子进程（新手教程按 PID 杀进程树），不 wait（同步等会卡事件循环），更不能按映像名全杀
+                kill_entry_child(inst.entry, &mut c);
             }
             if let Some(stop) = inst.poll.take() {
                 stop.store(true, Ordering::Relaxed);
@@ -2430,12 +2512,12 @@ impl App {
         let Some(idx) = self.inst_by_req(req) else {
             // 已经不需要了（例如启动途中用户点了停止 / 要关了）
             let mut c = child;
-            let _ = c.kill();
+            kill_entry_child(entry, &mut c);
             return;
         };
         if self.instances[idx].state != InstState::Starting {
             let mut c = child;
-            let _ = c.kill();
+            kill_entry_child(entry, &mut c);
             return;
         }
         let key = self.instances[idx].key.clone();
@@ -2459,7 +2541,7 @@ impl App {
         } else {
             if let Some(i) = self.inst_index(&key) {
                 if let Some(mut c) = self.instances[i].child.take() {
-                    let _ = c.kill();
+                    kill_entry_child(entry, &mut c);
                 }
                 if let Some(stop) = self.instances[i].poll.take() {
                     stop.store(true, Ordering::Relaxed);
@@ -2500,7 +2582,7 @@ impl App {
     fn shutdown(&mut self) {
         for inst in &mut self.instances {
             if let Some(mut c) = inst.child.take() {
-                let _ = c.kill();
+                kill_entry_child(inst.entry, &mut c);
             }
             if let Some(stop) = inst.poll.take() {
                 stop.store(true, Ordering::Relaxed);
@@ -2976,6 +3058,18 @@ mod zoom_tests {
         assert!(!is_single_instance(Entry::Webui));
         assert!(!is_single_instance(Entry::Host));
         assert!(!is_single_instance(Entry::Lab));
+        assert!(!is_single_instance(Entry::Tutorial));
+    }
+
+    #[test]
+    fn tutorial_entry_wiring() {
+        assert_eq!(Entry::from_id("tutorial"), Some(Entry::Tutorial));
+        assert_eq!(Entry::Tutorial.script_path(), "新手教程/start_demo.py");
+        assert_eq!(Entry::Tutorial.port_key(), "tutorial");
+        assert!(HOME_HTML.contains("data-cmd=\"entry:tutorial\""));
+        assert!(SHELL_JS.contains("tutorial: '新手教程'"));
+        assert_eq!(Entry::Tutorial.script_args(None), vec!["--port", "8820", "--no-browser"]);
+        assert!(pick_free_port().map(|p| p > 0).unwrap_or(false));
     }
 
     #[test]
