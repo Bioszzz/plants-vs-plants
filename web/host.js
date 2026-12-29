@@ -600,7 +600,17 @@ $('c-copy').onclick = () => {
 
 /* ---------- 场面（和客户端同一套排版）---------- */
 function renderBoard(st) {
-  $('round-chip').textContent = '第 ' + st.round + ' 回合';
+  // 【未发版】[入梦]（108 梦境菇）：梦境子局的 state 带 arena="dream" →
+  //   房主控制台也切彩虹梦境皮肤；回到主局自动摘掉（同 app.js 的 renderBoard）。
+  //   ★【未发版】98 酒稞草：[酒稞草] 战场 state 带 arena="jiuke" → 先复用同一套彩虹皮肤。
+  const isDream = st.arena === 'dream' || st.arena === 'jiuke';
+  if (isDream) document.body.setAttribute('data-arena', 'dream');
+  else document.body.removeAttribute('data-arena');
+  $('round-chip').textContent = st.arena === 'jiuke'
+    ? '✦ [酒稞草]战场 · 第 ' + st.round + ' 回合'
+    : (isDream
+      ? '✦ 梦境 · 第 ' + st.round + ' 回合'
+      : '第 ' + st.round + ' 回合');
   const box = $('players');
   box.innerHTML = '';
   st.players.forEach(p => {
@@ -688,7 +698,8 @@ function addLog(text) {
   const box = $('log');
   const d = document.createElement('div');
   d.textContent = text;
-  if (/损失|出局|击破|爆发|打穿|中止/.test(text)) d.className = 'dmg';
+  if (/^✦/.test(text)) d.className = 'dream';          // 【未发版】梦境战报块（彩虹）
+  else if (/损失|出局|击破|爆发|打穿|中止/.test(text)) d.className = 'dmg';
   else if (/获得|获胜|回血|已连接/.test(text)) d.className = 'good';
   else if (/——|===|\*\*\*|阶段|房间已开|开局种子|房间规则/.test(text)) d.className = 'sys';
   box.appendChild(d);

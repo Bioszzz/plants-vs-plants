@@ -135,6 +135,8 @@ class Question:
         # 【v0.51】161 生命之花的二选一（加血 / 复活）——
         #   界面要念"sell 什么植物、加多少血、有谁可救"，三样缺一不可。
         "revive": ("plant", "heal", "cands"),
+        # 【未发版】98 酒稞草：[法则审判] 结算完【立即】二选一（① 种子×2 / ② +2）
+        "law_pick": ("plant", "own", "seeds", "gain"),
     }
 
     def __init__(self, kind, player, game, validate=None, refs=None, **payload):
@@ -201,6 +203,8 @@ class Question:
             return {"target": None, "gate": None}
         if k == "revive":
             return {"mode": "heal", "target": None}
+        if k == "law_pick":
+            return "double"
         if k == "seed_heir":
             # 默认平均分配（与「死者已断开」时的兜底一致）
             return [[int(row.get("idx") if isinstance(row, dict) else 0),
@@ -383,6 +387,10 @@ class SyncController(Controller):
             return {"mode": "revive" if (mode == "revive" and t is not None)
                                   else "heal",
                     "target": t.idx if (mode == "revive" and t is not None) else None}
+        if q.kind == "law_pick":
+            # 【未发版】98 酒稞草：① "double" = 所拥有种子数×2；② "grow" = +2 种子
+            #   （下局结束回合再 +2）。
+            return self.choose_law_pick(q.game, q.player, q.payload)
         raise ValueError("未知的决策类型：%s" % q.kind)
 
     # ---- 子类按需实现；用不到的分支给了安全默认值 ----
@@ -509,6 +517,15 @@ class SyncController(Controller):
           替玩家做这种决定太越权；加血是"稳赚"的那一头。
         """
         return ("heal", None)
+
+    # ---- 【未发版】98 酒稞草：[法则审判] 结算后的二选一 ----
+    def choose_law_pick(self, game, player, payload):
+        """〔98 酒稞草〕[法则审判] 结算完立即二选一。
+
+        返回 "double"（① 所拥有种子数×2）或 "grow"（② 现在 +2，下局结束回合再 +2）。
+        ★ 默认 "double"：没升级的控制器按 ① 走（与 cancel_value 的中性答案一致）。
+        """
+        return "double"
 
 
 class FieldPlant:
@@ -639,6 +656,10 @@ class Player:
         #     再叠一个"(1号)"就成了 "player1(1号)"，又长又蠢。
         #     所以 tag 只在【自定义名】时才补编号 —— 见 tag 属性。
         self.custom_name = False
+        # 【未发版】[入梦]：梦境战场子局里的座位编号是 1/2（控制器按它取），
+        #   但战报里要喊主局里的真编号 —— 由 _start_dream 写成主局玩家的 tag。
+        #   None = 正常按 name + idx 拼。
+        self._tag_override = None
         self.hp = 2             # 半命单位：2 = 1 条命，1 = 半条命【已确认】
         self.seeds = 0
         self.field = None       # FieldPlant
@@ -757,7 +778,10 @@ class Player:
           干嘛不改 —— 全部都改"。→ **不再区分自定义名/默认名**，一律补编号：
           默认名也变成 "player1(1号)"。理由：编号是给人认人的，有没有起名都该有。
           ⚠️ 与 v0.35 的"默认名一字不差"相反，回归测试里依赖默认名文案的断言要跟着改。
+        ★ 【未发版】梦境战场子局：座位是 1/2，但 _tag_override 记着主局真 tag。
         """
+        if self._tag_override is not None:
+            return self._tag_override
         return "%s(%d号)" % (self.name, self.idx)
 
     def hp_text(self):
@@ -1168,6 +1192,24 @@ class Game:
         # 【1.1.0】回放 / 回退快进：录像里记下的历史动作（由调用方注入）。
         self._history_actions = None
         self._history_action_i = 0
+        # ---- 【未发版】[入梦]（108 梦境菇）梦境战场 ----
+        # dream_parent —— 非 None = 本局是主局在结算里开出来的【1v1 梦境子局】。
+        #   · say / say_state 一律转给主局带 "✦ " 前缀广播（全场都看得见）；
+        #   · gather 的答案记进主局的 record（who 记主局编号，ph 记 "settle/dream"）；
+        #   · 主局暂停等待 sub.run() 打完，生命 / 种子再写回主局。
+        self.dream_parent = None
+        # arena_kind —— 子局战场类型（dream = 梦境战场 / jiuke = [酒稞草]战场）。
+        #   【未发版】用户 2026-12-29："梦境战场可以做成一个接口" →
+        #   梦境（1v1）与 [酒稞草] 战场（N 人混战）共用同一套子局机制。
+        self.arena_kind = None
+        # dream_who —— 子局座位编号 → 主局玩家 idx（N 人战场同样是 {1: idx, 2: idx, ...}）
+        self.dream_who = None
+        # 主局专用：本回合已开过几场梦境（派生子局 rng 的 key）与当前正在跑的子局
+        self._dream_seq = 0
+        self._dream_child = None
+        # 【未发版】98 酒稞草：二选一里选了 ② 的人 → 下局结束回合再 +2 的到期账
+        #   [(Player, 到期回合, 颗数), ...]
+        self.law_due_seeds = []
         # 【v0.22】开局种子：全场统一发牌（房主在控制台上定的那个数）。
         #   为什么放在这里（建完 Player、任何阶段之前）：这是"发牌"，不是回合行为 ——
         #   与 phase_choose 里出牌扣种是两码事，别混在一起。
@@ -1319,6 +1361,10 @@ class Game:
         if self._quiet is not None:
             self._quiet.append(text)
             return
+        # 【未发版】子局（梦境 / [酒稞草] 战场）：一律转主局，加 "✦ " 前缀广播（全场玩家都收得到）
+        if self.dream_parent is not None:
+            self.dream_parent._arena_say(text, self.arena_kind or "dream")
+            return
         if self._output is not None:
             self._output(text)
         else:
@@ -1327,12 +1373,35 @@ class Game:
             for o in self.observers:        # 【v0.22】旁观者只收播报，不参与决策
                 o.notify(text)
 
+    def _arena_say(self, text, arena="dream"):
+        """【未发版】主局：把子局的一条战报以 "✦ " 开头的"彩虹块"广播给全场。
+
+        前缀有两个用途：① 战报里一眼看出这是子局里的动静；
+        ② 前端按行首 "✦" 认出彩虹块（web/app.js 的 addLog）。
+        【未发版】梦境 / [酒稞草] 战场共用这一条（用户 2026-12-29："先复用彩色"）。"""
+        text = "" if text is None else str(text)
+        if text == "":
+            self.say("✦")
+            return
+        self.say("✦ " + text.replace("\n", "\n✦ "))
+
+    def _dream_say(self, text):
+        """【未发版】梦境子局的战报前缀（旧入口，保留兼容；等价于 _arena_say(..., "dream")）。"""
+        self._arena_say(text, "dream")
+
     def say_state(self):
         """【v0.13】公示当前场面：文本进战报，结构化 JSON 给图形界面。
 
         以前是 self.say(self.state_text()) —— 网络客户端只能拿到一段中文，
         想画卡片就得自己解析文本。现在文本和结构化数据一起发，
         图形界面直接拿 state 渲染，命令行/日志读 text，两边都不吃亏。"""
+        # 【未发版】梦境子局：场面仍发给全场（含外场观战者），但带上 arena="dream"
+        #   与主局座位编号 —— 前端据此把【整个界面】切到彩虹梦境皮肤、棋盘画这两个人。
+        if self.dream_parent is not None:
+            self.dream_parent._dream_emit_state(self.state_text(), self.state_json(),
+                                                self.dream_who,
+                                                arena=self.arena_kind or "dream")
+            return
         text = self.state_text()
         if self._output is not None:
             self._output(text)
@@ -1351,6 +1420,43 @@ class Game:
         for o in self.observers:            # 【v0.22】房主控制台靠这条画场面
             o.notify_state(text, state)
 
+    def _dream_emit_state(self, text, sub_state, who=None, arena="dream"):
+        """【未发版】主局：把子局（梦境 / [酒稞草] 战场）的场面发给【全场】。
+
+        · who = 子局座位 1..N → 主局玩家编号（dream_who 映射）；
+        · 带上 arena（"dream" / "jiuke"）/ dream_seats 给前端切彩虹皮肤；
+        · 走主局的广播通道（output / controllers / observers）—— 所以外场玩家
+          在子局期间看到的是子局棋盘，而不是停在旧的主局场面。"""
+        who = who or {}
+        st = dict(sub_state)
+        st["arena"] = arena
+        # 子局座位顺序 → 主局编号（前端按这个把两张牌摆在主局的座位位上）
+        st["dream_seats"] = [who.get(i, i) for i in sorted(who)]
+        players = []
+        for d in st.get("players") or []:
+            d = dict(d)
+            d["idx"] = who.get(d["idx"], d["idx"])
+            players.append(d)
+        st["players"] = players
+        st["ring"] = [who.get(i, i) for i in (st.get("ring") or [])]
+        st["teams"] = [[who.get(i, i) for i in g] for g in (st.get("teams") or [])]
+        st["team_of"] = {str(who.get(int(k), int(k))): who.get(v, v)
+                         for k, v in (st.get("team_of") or {}).items()}
+        # 文本逐行补 "✦ " 前缀（与 _dream_say 同一套梦境块标记）
+        text = "" if text is None else str(text)
+        text = "✦ " + text.replace("\n", "\n✦ ") if text else "✦"
+        if self._output is not None:
+            self._output(text)
+            warm = [c for c in self.controllers if getattr(c, "wants_state", False)]
+            if warm:
+                for c in warm:
+                    c.notify_state(text, st)
+            return
+        for c in self.controllers:
+            c.notify_state(text, st)
+        for o in self.observers:
+            o.notify_state(text, st)
+
     def fire(self, event, field, ctx):
         """调用植物钩子。新机制优先考虑加钩子点，而不是往结算里塞 if。"""
         hook = field.spec.hooks.get(event)
@@ -1361,7 +1467,13 @@ class Game:
         return "\n".join(PLANTS[n].line() for n in self.playable)
 
     def state_text(self):
-        lines = ["—— 当前场面 ——"]
+        # 【未发版】子局：标题按战场类型换（梦境战场 / [酒稞草]战场）
+        if self.dream_parent is not None:
+            _title = {"jiuke": "—— ✦ [酒稞草]战场 ✦ ——"}.get(
+                self.arena_kind, "—— ✦ 梦境战场 ✦ ——")
+            lines = [_title]
+        else:
+            lines = ["—— 当前场面 ——"]
         for p in self.players:
             if not p.alive:
                 lines.append("%s：已出局" % p.tag)
@@ -2209,6 +2321,23 @@ class Game:
 
     def _record_action(self, player, act):
         """把一条即时动作记进录像，并通知增量客户端。"""
+        # 【未发版】梦境子局里的随时动作（投降 / tb草）→ 记进主局（who 换主局编号）
+        if self.dream_parent is not None:
+            par = self.dream_parent
+            if par.record is None:
+                return
+            row = {"seq": len(par.record.get("answers") or []),
+                   "r": par.round, "ph": "settle/" + (self.arena_kind or "dream"),
+                   "who": (self.dream_who or {}).get(player.idx, player.idx),
+                   "act": dict(act)}
+            par.record.setdefault("actions", []).append(row)
+            hook = par.on_actions
+            if hook is not None:
+                try:
+                    hook([dict(row)])
+                except Exception:   # noqa: BLE001
+                    pass
+            return
         if self.record is None:
             return
         rows = self.record.setdefault("actions", [])
@@ -2320,12 +2449,14 @@ class Game:
         answers = {}
         self._drop_dead_pending(pending, answers)
         while pending:
+            # 【未发版】梦境子局：回退 / 重做按【主局】的请求走（打断点仍是等答案处）
+            _undo_src = self.dream_parent if self.dream_parent is not None else self
             # 【v0.76】有人按了「回退」→ 就在这里停住（等答案是唯一合法打断点）。
-            if self.undo_at is not None:
-                raise UndoRequest(self.undo_at)
+            if _undo_src.undo_at is not None:
+                raise UndoRequest(_undo_src.undo_at)
             # 【v0.77.1】重做：同一个打断点，喂的是"回退之前那一整串"
-            if self.redo_rows is not None:
-                raise RedoRequest(self.redo_rows, self.redo_actions)
+            if _undo_src.redo_rows is not None:
+                raise RedoRequest(_undo_src.redo_rows, _undo_src.redo_actions)
             # 【1.1.0】等答案期间也收随时动作：投降 / tb草 立刻生效。
             self._drain_actions()
             self._drop_dead_pending(pending, answers)
@@ -2340,7 +2471,11 @@ class Game:
             if pending:
                 time.sleep(POLL_INTERVAL)
         # 【v0.76】把这一批"谁答了什么"记进录像（没开录制时一行不跑）。
-        if self.record is not None:
+        # 【未发版】梦境子局：答案记进【主局】的 record（who 换成主局编号）。
+        if self.dream_parent is not None:
+            if self.dream_parent.record is not None:
+                self.dream_parent._note_dream_answers(self, questions, answers)
+        elif self.record is not None:
             self._note_answers(questions, answers)
         return answers
 
@@ -2401,6 +2536,38 @@ class Game:
         self._record_skip = skip
         # 【v0.76】增量通知（服务器友好 / 客户端自动录像共用这一条通道）。
         #   ★ 吞异常：推不到某个客户端绝不许把这一局带崩。
+        hook = self.on_answers
+        if hook is not None and fresh:
+            try:
+                hook(fresh)
+            except Exception:          # noqa: BLE001
+                pass
+
+    def _note_dream_answers(self, sub, questions, answers):
+        """【未发版】主局：把梦境子局的一批答案记进【主局】的 record。
+
+        · who 记【主局编号】（按 sub.dream_who 换算）—— 回放时那份录像按 who
+          分给各自主局玩家，子局的问题发给同一个人、顺序一模一样；
+        · ph 记 "settle/dream"；
+        · 跳过计数 `_record_skip` 与 _note_answers 共用（快进重放时别记两遍）。"""
+        lst = self.record["answers"]
+        skip = getattr(self, "_record_skip", 0)
+        fresh = []
+        who_map = sub.dream_who or {}
+        for q in questions:
+            if skip > 0:
+                skip -= 1
+                continue
+            v = answers.get(q.player_idx, _MISSING)
+            row = {"i": len(lst), "r": self.round,
+                   "ph": "settle/" + (sub.arena_kind or "dream"),
+                   "k": q.kind, "who": who_map.get(q.player_idx, q.player_idx),
+                   "v": None if v is _MISSING else answer_out(v)}
+            if v is _MISSING:
+                row["miss"] = True
+            lst.append(row)
+            fresh.append(row)
+        self._record_skip = skip
         hook = self.on_answers
         if hook is not None and fresh:
             try:
@@ -2504,7 +2671,17 @@ class Game:
                 pass
 
     def run(self):
-        self.say("《植物斗争》%d 人局开始！（规则见 游戏规则总结.txt）" % len(self.players))
+        if self.dream_parent is not None:
+            # 【未发版】子局：开场不用主局那句"N 人局开始"（"✦"前缀由主局统一加）
+            if (self.arena_kind or "dream") == "jiuke":
+                self.say("—— [酒稞草]战场开启：%s ——"
+                         % " vs ".join(p.tag for p in self.players))
+            else:
+                self.say("—— 梦境战场开启：%s vs %s ——"
+                         % (self.players[0].tag, self.players[1].tag))
+        else:
+            self.say("《植物斗争》%d 人局开始！（规则见 游戏规则总结.txt）"
+                     % len(self.players))
         # 【v0.22】开局种子必须公示 —— 不然战报上"第一回合就有人出得起杨桃"
         #   会显得毫无来由（默认 0 = 不吭声，旧局面的战报一字不变）。
         if self.start_seeds:
@@ -3253,12 +3430,13 @@ class Game:
 
     # ---------- 批 5 · 目标 ----------
     def _declare_targets(self):
-        """噬魂 · 有收益批 · 普通攻击 —— 三个结算节点合成一批（选目标互不看结果）。"""
+        """噬魂 · 有收益批 · 普通攻击 · 入梦 —— 合成一批（选目标互不看结果；入梦见 dreamers 分支）。"""
         # 【v0.11】单挑：存活 2 人 → 目标自动锁定；充能 / 水滴照旧要问
-        self._batch_start("—— 目标（噬魂 · 有收益批 · 普通攻击）——")
+        self._batch_start("—— 目标（噬魂 · 有收益批 · 普通攻击 · 入梦）——")
         duel = self.duel_auto and self.is_duel()
         proxies = self._hook_proxies()
         shooters, spreaders, bursters = [], [], []
+        dreamers = []          # 【未发版】108 梦境菇：(p, 候选) —— 单独问、单独结算
         cat_splits = []
         # 【v0.77.1】asked = 这一批【真的会出手】的人（含全体攻击 / 猫尾草）——
         #   条件方案（"如果勾取成功，它打谁"）按这个集合分发：
@@ -3284,6 +3462,20 @@ class Game:
             if getattr(p.field.spec, "named_hit", ()):
                 continue
             asked.add(p)
+            # 【未发版】108 梦境菇：[入梦] 是"更加特殊的攻击行为"——
+            #   不走普通攻击的暴/防判定，结算落点是单独一步（_dream_phase）。
+            if getattr(p.field.spec, "dream", False):
+                if p in proxies:
+                    continue    # 被[勾取]的梦菇：本版勾取不接管[入梦] → 不出手
+                dc = self.dream_cands(p)
+                if not dc:
+                    lo, hi = p.field.spec.dream_p
+                    self.say("%s 释放【%s】→ 没有有效防御在 %d~%d 的对手，"
+                             "[入梦]不出手"
+                             % (p.tag, p.field.spec.name, lo, hi))
+                    continue
+                dreamers.append((p, dc))
+                continue
             if atk.quan:
                 self.plans[p] = "ALL"
                 self.say("%s 释放【%s】→ 全体攻击！" % (p.tag, p.field.spec.name))
@@ -3335,6 +3527,8 @@ class Game:
         qs += [self._q_targets(p) for p in spreaders]
         qs += [self._q_burst_split(p, self.attack_cands(p),
                                    p.field.spec.attack.lian) for p in bursters]
+        # 【未发版】108 梦境菇："给谁附加[入梦]"与普通目标同一批问（互不看结果）
+        qs += [self._q_dream(p, dc) for p, dc in dreamers]
         ans = self.gather(qs) if qs else {}
         # 勾取者的"如果勾取成功，它打谁"：必须和母题【同时收齐】——
         # 否则勾取者能先看到别人的目标再表态（v0.46 番茄那条踩过的同一个坑）
@@ -3388,6 +3582,14 @@ class Game:
                 alloc = "、".join("%s %d发" % (t.tag, cnt[t.idx]) for t in seq)
                 self.say("%s 释放【%s】→ 连击 %d 发分配：%s"
                          % (p.tag, p.field.spec.name, len(tg), alloc))
+            # 【未发版】108 梦境菇：把选中的目标记进 plans（结算时再判一次门槛）
+        for p, dc in dreamers:
+            idx = ans.get(p.idx)
+            target = next((c for c in dc if c.idx == idx), dc[0])
+            self.plans[p] = [target]
+            self.say("%s 释放【%s】→ 对 %s 附加[入梦]（判②，有效防御 p=%d）"
+                     % (p.tag, p.field.spec.name, target.tag,
+                        self._eff_fang(target.field, atk_spec=p.field.spec)))
         self._apply_absorbed_targets(absorbed_jobs)
         self._batch_end()
 
@@ -5095,6 +5297,10 @@ class Game:
           但漏掉会让"勾取刚好在它那一步之前生效"这条口径失真，别指望兜底。
         """
         s = f.spec
+        if getattr(s, "law_judge", False):
+            # 【未发版】法则审判类（酒稞草）：结算落在毁灭之后、其他一切之前；
+            #   这里只给 _stage_of 的镜像用（不进声明批；被勾也归 rest 点）
+            return "law"
         if getattr(s, "destroy_all", False):
             return "destroy"
         if getattr(s, "knife", False):
@@ -5112,6 +5318,10 @@ class Game:
         #     主步骤必须是 attack（否则两株火苗花的 [反馈湮灭] 会挂错步）。
         if getattr(s, "mult_gain", 0) or getattr(s, "fishy_gain", 0):
             return "layer"
+        # 【未发版】108 梦境菇：[入梦] 是单独一步（防御减益之后、噬魂之前）——
+        #   不能落到下面 attack 分支（它的 attack.attr 是 [综]、暴0）。
+        if getattr(s, "dream", False):
+            return "dream"
         if getattr(s, "nearest_target", False):
             return "cat"
         if s.attack.is_devour:
@@ -5341,6 +5551,10 @@ class Game:
             #   留给批 9，别在这里顺手问掉。
             if only is not None and owner not in only \
                     and getattr(owner.field.spec, "named_hit", ()):
+                continue
+            # 【未发版】108 梦境菇：[入梦] 不代答（攻击的候选是"有效防御∈区间"，
+            #   不是 attack_cands）→ 被[勾取]的梦菇这一回合不出手
+            if getattr(owner.field.spec, "dream", False):
                 continue
             atk = owner.field.spec.attack
             if atk.attr == ATTR_NONE:
@@ -5889,6 +6103,9 @@ class Game:
         return [p for p in self.players
                 if p.alive and p.field is not None and p.field.spec is not EMPTY
                 and has_feedback(p.field.spec)
+                # 【未发版】法则审判类（98 酒稞草）【不走】通用「同名≥2 自动反馈湮灭」——
+                #   多株酒稞草的去留由 [酒稞草] 战场决定（败者=假酒稞草才反馈湮灭）。
+                and not getattr(p.field.spec, "law_judge", False)
                 and not p.field.cut_gone and not p.field.inert
                 and not p.field.annihilated]
 
@@ -6652,6 +6869,10 @@ class Game:
         self._hook_pass("destroy")
         self._feedback_pass("destroy")   # 【v0.58】反馈先于这一步自己的效果判
         self._destroy_resolve_phase()
+        # ⓪-a2【未发版】[法则审判]（98 酒稞草）—— 结算在【毁灭之后、其他一切之前】。
+        #   ★ 紧跟毁灭：黑洞先把全场打成[空]（含别的酒稞草），活下来的酒稞草才审判。
+        #   ★ 它可能提问（二选一，当场立即问）→ 必须赶在刀类 / 攻击等所有后续步之前。
+        self._law_judge_phase()
         # ⓪-b【v0.55】刀叶类：消除 / 废除 —— ★ 排在 ①② 之前。
         #   ★★ 为什么挪到最前（用户 2026-10-21）：
         #     原来的落点是"治疗之后、一切攻击之前"，只按 2026-09-28 那句
@@ -6749,6 +6970,14 @@ class Game:
         for _stage in ("assist", "unlink", "defense", "massdef", "fire", "layer"):
             self._feedback_pass(_stage)
             self._apply_effects_phase(_stage)
+        # 【未发版】[入梦]（108 梦境菇）—— 用户 2026-12-28 口述：
+        #   "梦菇的结算在噬魂之前，防御减益之后。本质上是一种更加特殊的攻击行为"。
+        #   ★ 落点理由：
+        #     · 防御减益 / 施加类已全部落定 → 这里读到的"有效防御 p"才是最终值；
+        #     · 噬魂还没开吞 → 梦里的败者按主局正常死亡流程先落地（hp=0、退出存活环），
+        #       后面噬魂 / 有收益 / 普通攻击看到的就是"他已经出局"。
+        self._feedback_pass("dream")
+        self._dream_phase()
         # ⑤【v0.21】噬魂：吞噬【先于】普通攻击结算 ——
         #     你的规则"其它植物也能对人造成伤害时，一般以噬魂类优先"。
         #     为什么必须排在前面，两条理由都是硬的：
@@ -6812,6 +7041,12 @@ class Game:
         normal = [p for p in self.plans
                   if not p.field.spec.attack.is_devour
                   and not is_reward_class(p.field.spec)
+                  # 【未发版】108 梦境菇的[入梦]【不在这里打】—— 它走单独的
+                  #   _dream_phase()（排在防御减益之后、噬魂之前，见 phase_settle）。
+                  #   少了这一条，它会被普通攻击那批再按暴0削一次防。
+                  and not getattr(p.field.spec, "dream", False)
+                  # 【未发版】[法则审判]（98 酒稞草）也不在这里打 —— 它走 _law_judge_phase。
+                  and not getattr(p.field.spec, "law_judge", False)
                   # ★★★【v0.74】134 猫尾草【不在这里打】—— 它走 _resolve_cat_tail
                   #   （所有攻击之后，按当时存活环重算两侧）。
                   #   少了这一条，它会先在这里把 lian 发打满，末尾又打一遍 = 双倍。
@@ -6875,7 +7110,361 @@ class Game:
         #     就付完了，清早清晚都不影响本回合 —— 于是照原文次序表排在最后。
         #   ★ 连 say_state 也在它之后：战报里公示的场面要已经是"清干净"的样子。
         self._immune_resolve_phase()
+        # 【未发版】98 酒稞草：二选一 ② 的"下局结束回合再 +2 颗种子"到期入账
+        self._settle_law_due()
         self.say_state()  # 结算后公示最新场面（图形客户端靠它刷新面板）
+
+    # ---------- 【未发版】[入梦]（108 梦境菇）—— 梦境战场 ----------
+    def _dream_phase(self):
+        """【未发版】108 梦境菇：结算 [入梦] —— 排在【防御减益之后、噬魂之前】。
+
+        用户 2026-12-28 口述：
+          "入梦：拉进一个单独的1V1的梦境战场……双方状态清空，种子整除4（向下取整），
+           生命不变。败者死亡，胜者回归。"
+          "梦菇的结算在噬魂之前，防御减益之后。本质上是一种更加特殊的攻击行为"
+
+        口径（方案已给用户确认 / 默认取舍）：
+          · 只认 plans 里有梦菇的人（声明期 _declare_targets 的 dreamers 分支）；
+          · 顺序 = 与普通攻击同一套 _attack_order（编号降序 → 优先级 → 随机）——
+            两个人同一回合对同一人连开 2 场时按这个顺序一场一场打；
+          · 第 1 场里被施加者死了 → 第 2 场的"目标已出局"→ [入梦]落空（自然消失）。
+        """
+        ps = [p for p in self.plans
+              if p.field is not None
+              and getattr(p.field.spec, "dream", False)]
+        if not ps:
+            return
+        self._dream_seq = 0
+        for p in self._attack_order(ps):
+            self._resolve_dream(p)
+
+    def _dream_pan_blocked(self, attacker_spec, defender_field):
+        """[入梦] 的固有免判闸门：守方（未释放则失效）带任意一条攻方的判N → 整类免疫。"""
+        if defender_field is None or defender_field.inert:
+            return []
+        d = defender_field.spec.defense
+        return [x for x in getattr(attacker_spec, "pan", ())
+                if x in getattr(d, "inherent_immune_pan", ())]
+
+    def _resolve_dream(self, p):
+        """【未发版】一个人对一个人结算一次 [入梦]（门槛全过 → 开梦境战场）。"""
+        f = p.field
+        if f is None or f.inert or f.cut_gone:
+            return
+        if p in self.instant_dead or getattr(p, "retired", False):
+            return
+        spec = f.spec
+        tg = self.plans.get(p) or []
+        tgt = tg[0] if tg else None
+        if tgt is None or tgt is p:
+            return
+        if not p.alive:
+            # 与"死了也能出手"不同：[入梦] 要把【双方】拉进梦境，施加者已出局就不成立
+            self.say("  · %s 的【%s】：施加者已出局 → [入梦]不成立"
+                     % (p.tag, spec.name))
+            return
+        if not tgt.alive or tgt in self.instant_dead or getattr(tgt, "retired", False):
+            self.say("  · %s 的【%s】→ 目标 %s 已出局，[入梦]落空"
+                     % (p.tag, spec.name, tgt.tag))
+            return
+        tf = tgt.field
+        if tf is None:
+            self.say("  · %s 的【%s】→ %s 没有场上植物，[入梦]落空"
+                     % (p.tag, spec.name, tgt.tag))
+            return
+        # ① 超防挡得住（卡面没写"无视超防"）—— 与普通攻击同一道闸门
+        if self.super_def_blocked(tgt, False):
+            self.say("  · %s 的【%s】→ %s：%s 处于【超防】（还剩 %d 回合）"
+                     "→ [入梦]被完全挡下"
+                     % (p.tag, spec.name, tgt.tag, tgt.tag, tgt.super_def))
+            return
+        # ② 固有免判②（地盾）：整类免疫
+        pan_hit = self._dream_pan_blocked(spec, tf)
+        if pan_hit:
+            _SYM = {"1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤"}
+            s = "".join(_SYM.get(x, x) for x in pan_hit)
+            self.say("  · %s 的【%s】→ %s 的【%s】：【固有免判%s】免疫[判%s]"
+                     "→ [入梦]毫无效果"
+                     % (p.tag, spec.name, tgt.tag, tf.spec.name, s, s))
+            return
+        # ③ 目标门槛：有效防御 p ∈ spec.dream_p（闭区间；声明期之后可能变过 → 再判一次）
+        lo, hi = spec.dream_p
+        eff = self._eff_fang(tf, atk_spec=spec)
+        if not (lo <= eff <= hi):
+            self.say("  · %s 的【%s】→ %s 的有效防御 p=%d 不在 [%d,%d] → [入梦]不成立"
+                     % (p.tag, spec.name, tgt.tag, eff, lo, hi))
+            return
+        # ④ 门槛全过 → 开一场梦境战场
+        self._dream_seq += 1
+        self._start_dream(p, tgt, self._dream_seq)
+
+    # ---------- 【未发版】通用子局接口（梦境 1v1 / [酒稞草] 战场 N 人） ----------
+    def _spawn_arena(self, arena, seats, key):
+        """【未发版】开一个 N 人子局（独立 Game），返回它 —— 各种"战场"共用这一个口。
+
+        seats —— [(主局 Player, 初始血量(半命单位), 初始种子), ...]，顺序 = 子局座位 1..N
+        arena —— 战场类型："dream"（入梦 1v1）/ "jiuke"（[酒稞草] 战场 N 人混战）
+        key   —— 派生子局 rng 的随机键（同一主局 rng_seed + arena + key → 逐字可复现）
+        ★ 子局玩家是【全新 Player】—— 水滴 / 火种 / 超防 / 免疫 / 弱血 / 倍耗 / 鱼腥味 /
+          死亡快照全为零（"状态清空"天然成立），主局状态一概不动。
+        ★ 子局的战报与场面经 dream_parent 转给主局广播（"✦ " 彩虹块，外场也看得见）。
+        """
+        ctrls = [self.controllers[mp_.idx - 1] for mp_, _, _ in seats]
+        rng = random.Random("%d:%s:%d" % (int(self.rng_seed or 0), arena, int(key)))
+        sub = Game(ctrls, playable=self.playable, output=None,
+                   duel_auto=None, rng=rng, start_seeds=0,
+                   rules=dict(self.rules), player_names=[])
+        sub.dream_parent = self
+        sub.arena_kind = arena
+        sub.dream_who = {i + 1: mp_.idx for i, (mp_, _, _) in enumerate(seats)}
+        for sp, (mp_, hp, sd) in zip(sub.players, seats):
+            sp.name = mp_.name
+            sp.custom_name = True
+            sp._tag_override = mp_.tag      # 战报里喊主局真编号
+            sp.hp = hp
+            sp.round_start_hp = hp
+            sp.seeds = sd
+        return sub
+
+    def _run_arena_sub(self, sub):
+        """跑完一个子局（主局暂停在这里等它打完）。"""
+        self._dream_child = sub
+        try:
+            sub.run()
+        finally:
+            self._dream_child = None
+
+    # ---------- 【未发版】[法则审判]（暴防第⑥类）· 98 酒稞草 ----------
+    def _law_judge_phase(self):
+        """【未发版】[法则审判]（98 酒稞草）—— 结算在【毁灭之后、其他一切之前】。
+
+        用户 2026-12-29 口述（并逐条拍板）：
+          · 法则审判类：不叠暴、不破防、无视超防；强制释放、无声明顺序（不进声明批）。
+          · 酒稞草结算：
+            ① 场上同时 ≥2 株酒稞草 → 全部进 [酒稞草] 战场 N 人子局混战
+               （初始生命 1、种子 0、状态清空，不影响场外状态）；
+               只剩 1 株 = 真酒稞草；到回合上限没剩 1 株 → 随机定一个真酒稞草（其余算败者）。
+               假酒稞草（败者）触发[反馈湮灭]（反馈值 5）→ 成[空] + 5 颗种子。
+            ② 场上除【真酒稞草】外所有人获得当局[超防]（"因为这是酒稞草的效果"）。
+            ③ 当局所有人耗种×2：当前种子 < 所出植物最低消耗×2 的人付不起两倍代价 →
+               种子清零 + 扣 0.5 血（无视超防：这是法则审判的代价）+ 所出的那株成[空]；
+               [超防]保留（来自 ①/② 的酒稞草效果）。
+            ④ 紧跟本步【立即】二选一（不是结束回合初）：场上拥有种子数最少的一类
+               玩家当场选 ① 所拥有种子数×2 或 ② +2 种子、下局结束回合再 +2。
+        """
+        if not any(getattr(p.field.spec, "jiuke", False)
+                   for p in self.players
+                   if p.alive and p.field is not None and p.field.spec is not EMPTY
+                   and p in self._acting_set()):
+            return
+        live = [p for p in self._attack_order(
+                    [p for p in self.players
+                     if p.alive and p.field is not None
+                     and p.field.spec is not EMPTY
+                     and p in self._acting_set()
+                     and getattr(p.field.spec, "jiuke", False)
+                     and not p.field.cut_gone and not p.field.inert
+                     and not p.field.annihilated])]
+        if not live:
+            return
+        self.say("—— 法则审判：98 酒稞草（结算在毁灭之后、其他一切之前）——")
+        # ① 多株酒稞草 → [酒稞草] 战场（N 人子局混战）定出唯一的【真酒稞草】
+        real = live[0]
+        if len(live) >= 2:
+            real = self._resolve_jiuke_arena(live)
+        else:
+            self.say("  · 场上只有 1 株【酒稞草】（%s）→ 它就是真酒稞草（不开[酒稞草]战场）"
+                     % real.tag)
+        # ② 除真酒稞草外，在场所有人获得当局[超防]
+        for q in self.players:
+            if not q.alive or q is real:
+                continue
+            prev = q.super_def
+            q.super_def = max(q.super_def, 1)
+            self.say("  · %s 获得当局[超防]（酒稞草的效果；%s）"
+                     % (q.tag, "原有 %d 回合" % prev if prev > 1
+                        else "本回合有效，下回合起失效"))
+        # ③ 当局所有人耗种×2：付不起两倍代价 → 种子清零 + 扣 0.5 血 + 所出那株成[空]
+        self.say("  · 法则审判：当局所有人耗种×2 —— 当前种子 < 所出植物最低消耗×2 的人"
+                 "付不起两倍代价")
+        for q in list(self.players):
+            if not q.alive or q.field is None or q.field.spec is EMPTY:
+                continue
+            if q.field.cut_gone or q.field.inert or q.field.annihilated:
+                continue
+            spec = q.field.spec
+            mc = self.cost_of(spec, q)
+            need = mc * 2
+            if q.seeds >= need:
+                self.say("    · %s：种子 %d ≥ %d【%s】×2=%d → 付得起两倍代价"
+                         % (q.tag, q.seeds, mc, spec.name, need))
+                continue
+            self.say("    · %s：种子 %d < %d【%s】×2=%d → 付不起两倍代价："
+                     "种子清零、扣 0.5 条命、【%s】成[空]（[超防]保留）"
+                     % (q.tag, q.seeds, mc, spec.name, need, spec.name))
+            q.seeds = 0
+            self._void_one(q, "法则审判（付不起耗种×2）")
+            # ★ 这 0.5 血来自法则审判本身（无视超防 —— 否则刚发的当局超防会把这份代价挡掉）
+            self._hurt(q, 1, super_pierce=True, weak_ok=False)
+            self._flush_damage()
+        # ④ 结算完【立即】二选一：种子数最少的一类在场玩家（并列都问）
+        alive = [q for q in self.players if q.alive and not q.retired]
+        if alive:
+            mn = min(q.seeds for q in alive)
+            tied = [q for q in alive if q.seeds == mn]
+            self.say("  · [法则审判] 结算完 → 立即二选一：场上种子数最少的是 %s（%d 颗）"
+                     % ("、".join(q.tag for q in tied), mn))
+            qs = [self._q_law_pick(q) for q in tied]
+            ans = self.gather(qs)
+            for q in tied:
+                v = ans.get(q.idx, "double")
+                if v == "grow":
+                    q.seeds += 2
+                    self.law_due_seeds.append((q, self.round + 1, 2))
+                    self.say("    · %s 选 ②：+2 颗种子（现有 %d），下局（第 %d 回合）"
+                             "结束回合再 +2 颗"
+                             % (q.tag, q.seeds, self.round + 1))
+                else:
+                    before = q.seeds
+                    q.seeds = before * 2
+                    self.say("    · %s 选 ①：所拥有种子数×2（%d → %d）"
+                             % (q.tag, before, q.seeds))
+
+    def _resolve_jiuke_arena(self, live):
+        """【未发版】[酒稞草] 战场：所有酒稞草一起进 N 人子局混战，定出唯一的真酒稞草。
+
+        用户 2026-12-29："酒稞草是所有酒稞草一起打"、"血量是以酒稞草自动血量一种子 0"、
+        "不影响场外状态"、"随机"（到回合上限没剩 1 株 → 随机定一个真酒稞草）。
+        返回真酒稞草（主局 Player）。败者（假酒稞草）→ [反馈湮灭]（反馈值 5）成[空]+5 种。
+        """
+        self.say("  ◆ 场上 %d 株酒稞草 → [酒稞草] 战场：%s 全部进子局混战"
+                 % (len(live), " vs ".join(p.tag for p in live)))
+        self.say("    初始生命 1、初始种子 0、其余状态清空；所有东西不带出子局，"
+                 "只带出真/假（不影响场外状态）")
+        # 子局座位 1..N（每个酒稞草 1 条命 = 2 半命单位、0 种子）
+        seats = [(p, 2, 0) for p in live]
+        sub = self._spawn_arena("jiuke", seats, self.round)
+        self._run_arena_sub(sub)
+        # 写回：只取胜负 —— 剩 1 株 = 真酒稞草；没剩 1 株（0 株或回合上限平局）→ 随机
+        pairs = list(zip(live, sub.players))
+        survivors = [mp_ for mp_, sp in pairs if sp.hp > 0 and not sp.retired]
+        if len(survivors) == 1:
+            real = survivors[0]
+            self.say("  ◆ [酒稞草]战场结束：%s 胜出 → 场上唯一的【真酒稞草】" % real.tag)
+        else:
+            pool = survivors if survivors else [mp_ for mp_, _ in pairs]
+            real = sub.rng.choice(pool)
+            self.say("  ◆ [酒稞草]战场没有剩 1 株（%d 株站着）→ 随机判定 %s 为【真酒稞草】"
+                     % (len(survivors), real.tag))
+        for mp_, sp in pairs:
+            if mp_ is real:
+                continue
+            self.say("  · %s 的酒稞草在[酒稞草]战场落败（假酒稞草）→ 触发[反馈湮灭]"
+                     "（反馈值 %d）" % (mp_.tag, mp_.field.spec.feedback_value))
+            self._annihilate(mp_, mp_.field, "在[酒稞草]战场落败（假酒稞草）")
+            self.released.discard(mp_)
+            self.plans.pop(mp_, None)
+            self.cut_plans.pop(mp_, None)
+        # 回主局皮肤：把主局场面再公示给全场（state 不带 arena）
+        self.say_state()
+        return real
+
+    def _settle_law_due(self):
+        """【未发版】98 酒稞草二选一 ② 的到期项：下局结束回合再 +2 颗种子。"""
+        if not self.law_due_seeds:
+            return
+        keep = []
+        for rec in self.law_due_seeds:
+            q, due, n = rec
+            if due <= self.round:
+                if q.alive:
+                    q.seeds += n
+                    self.say("—— [法则审判] 到期：%s 的 ② +2 颗种子到账（现有 %d）——"
+                             % (q.tag, q.seeds))
+            else:
+                keep.append(rec)
+        self.law_due_seeds = keep
+
+    def _q_law_pick(self, p):
+        """98 酒稞草的二选一题：① 所拥有种子数×2 / ② +2 种子（下局结束回合再 +2）。"""
+        def _ok(v):
+            return v in ("double", "grow")
+        spec = PLANTS["酒稞草"]
+        return Question(
+            "law_pick", p, self, validate=_ok,
+            plant=spec.name,
+            own={"from": p.tag, "plant": spec.name},
+            seeds=int(p.seeds), gain=2)
+
+    def _start_dream(self, a, t, k):
+        """【未发版】开一场 1v1 梦境战场（独立子局 Game），主局停在这里等它打完。
+
+        入梦时：
+          · 种子整除 4（向下取整）：⌊原种 ÷ 4⌋ —— 只是【梦境里用的开局种子】，
+            场外（主局）的种子数不动；
+          · 生命不变（照抄主局当前生命）；
+          · 双方【状态清空】：子局是两名全新 Player —— 水滴 / 火种 / 超防 /
+            免疫 / 弱血 / 倍耗 / 鱼腥味 / 死亡快照全为零，场上植物空（新回合重出）。
+        梦境结束（用户 2026-12-29 拍板：「所有东西都不带出梦境」+「平局写成两边都死」）：
+          · 梦里掉的血、花的种子、得的状态全留在梦里，一点不带回主局；
+          · 主局的生命 / 种子 / 其余状态一律保持【入梦前】的值；
+          · 只有胜负带出来 —— 败者（子局生命 ≤ 0）主局 hp=0 → _mark_death →
+            _leave_ring → _on_death_seeds（种子按主局原值走死亡 [瓜分]，不置 0）；
+            胜者（子局还活着）回主局什么都不改；
+          · 平局（子局打到回合上限、双方都没倒）→ 两边都算败者，都死。
+        """
+        # ① 入梦快照（先念给全场听 —— 外场玩家靠战报知道梦里发生了什么）
+        hp_a, hp_t = int(a.hp), int(t.hp)
+        sd_a, sd_t = int(a.seeds) // 4, int(t.seeds) // 4
+        self.say("—— ✦ [入梦]：%s 的【%s】把 %s 拉入梦境战场（本回合第 %d 场）——"
+                 % (a.tag, a.field.spec.name, t.tag, k))
+        self.say("✦ 入梦结算：%s 生命 %s（不变）、梦境种子=⌊场外 %d÷4⌋=%d（场外种子仍为 %d）；"
+                 "%s 生命 %s（不变）、梦境种子=⌊场外 %d÷4⌋=%d（场外种子仍为 %d）；"
+                 "双方其余状态清空"
+                 % (a.tag, a.hp_text(), a.seeds, sd_a, a.seeds,
+                    t.tag, t.hp_text(), t.seeds, sd_t, t.seeds))
+        # ② 子局：两名当事人用【各自的控制器】（子局座位固定：1=施加者、2=被施加者）
+        #   ★【未发版】走通用子局接口 _spawn_arena / _run_arena_sub（与 [酒稞草] 战场共用；
+        #     rng 串仍是 "%d:dream:%d"，逐字不变 → 既有入梦测试与录像完全一致）。
+        sub = self._spawn_arena("dream", [(a, hp_a, sd_a), (t, hp_t, sd_t)], k)
+        # ③ 跑子局（主局暂停在这里）。say / say_state 经 dream_parent 转给全场。
+        self._run_arena_sub(sub)
+        # ④ 写回主局：★ 用户 2026-12-29 拍板 ——「所有东西都不带出梦境」+「平局写成两边都死」：
+        #    · 梦境里的一切（掉的血、花的种子、得的状态）都留在梦里，一点不带出来；
+        #    · 主局的生命 / 种子 / 其余状态保持【入梦前】的值不动（连胜者的 hp 也不写回）；
+        #    · 只有胜负结果带出来：败者主局 hp=0 → 死亡流程（种子按主局原值走 [瓜分]）；
+        #      胜者回主局什么都不改；
+        #    · 平局（子局打到回合上限、双方都没倒）→ 两边都算败者，都死。
+        sub_a, sub_t = sub.players[0], sub.players[1]
+        pairs = [(a, sub_a), (t, sub_t)]
+        sub_winners = [mp_ for mp_, sp in pairs if sp.hp > 0 and not sp.retired]
+        if len(sub_winners) == 2:
+            # 平局：两边都死
+            dead = [a, t]
+            self.say("✦ 梦境战场：%s 与 %s 谁也没倒下（平局）→ 两边都算败者，都死亡"
+                     % (a.tag, t.tag))
+        else:
+            dead = [mp_ for mp_, sp in pairs if not (sp.hp > 0 and not sp.retired)]
+        for mp_ in dead:
+            mp_.hp = 0          # ★ 种子不动（仍为主局入梦前的原值）
+            self.say("✦ 梦境战场：%s 在梦中倒下 → 主局死亡" % mp_.tag)
+        for mp_ in dead:
+            self._mark_death(mp_)
+            self._leave_ring(mp_)
+            self._on_death_seeds(mp_)
+        for mp_ in (a, t):
+            if mp_ in dead:
+                continue
+            self.say("✦ 梦境归来：%s → 梦外一切照旧（生命 %s、种子 %d，都是入梦前的值）"
+                     % (mp_.tag, mp_.hp_text(), mp_.seeds))
+        if len(dead) == 1:
+            w = (a if t in dead else t)
+            self.say("✦ 梦境战场结束：败者 %s 死亡；胜者 %s 回归（梦外生命 %s、种子 %d 照旧）"
+                     % (dead[0].tag, w.tag, w.hp_text(), w.seeds))
+        else:
+            self.say("✦ 梦境战场结束：%s 与 %s 均死亡" % (dead[0].tag, dead[1].tag))
+        # ⑤ 回主局皮肤：把主局场面再公示给全场（state 不带 arena="dream"）
+        self.say_state()
 
     def _resolve_cat_tail(self):
         """【v0.39】猫尾草：排在【所有攻击（含火种 / 段爆发）之后】出手。
@@ -7127,6 +7716,29 @@ class Game:
             return False
         if a.attr in immune:
             self.say("%s：%s无视了%s属性攻击，毫无效果" % (desc, defender.spec.name, a.attr))
+            return False
+        # 【未发版】★ 固有免判①/②（用户 2026-12-28 口述定名）——
+        #   守方 Defense.inherent_immune_pan 里只要有攻方 PlantSpec.pan 的任意一项
+        #   → 这一击【完全无效】（不削防、不破防、不掉血、不触发"造成伤害"类收益）。
+        #   · 木盾 = 固有免判①：食人花（噬魂·判①）与电系四株（过载喇叭花 / 聚电蓝莓 /
+        #     闪电草 / 猫尾草，判①）都被木盾整类无视；
+        #   · 地盾 = 固有免判②：108 梦境菇（判②）的[入梦]被地盾整类无视
+        #     （[入梦]不走这里，在 _resolve_dream 里判同一份字段）。
+        #   ★ 与 [绝缘] 一样是【固有属性】：被切成 [空] 后防御没了、判免还在；
+        #     主动不释放（inert）则失效 —— 所以同样读 inert 判定后的守方状态。
+        pan_hit = [x for x in getattr(attacker.spec, "pan", ())
+                   if not defender.inert
+                   and x in getattr(d, "inherent_immune_pan", ())]
+        if pan_hit:
+            _SYM = {"1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤"}
+            _extra = ("（同【绝缘性-铜】：免疫一切电系伤害）"
+                      if a.electric and not defender.inert
+                      and getattr(d, "insulate", False) else "")
+            self.say("%s：【%s】的【固有免判%s】免疫【%s】（判%s）的攻击，毫无效果%s"
+                     % (desc, defender.spec.name,
+                        "".join(_SYM.get(x, x) for x in pan_hit),
+                        attacker.spec.name,
+                        "".join(_SYM.get(x, x) for x in pan_hit), _extra))
             return False
         # 【v0.39】★★ [绝缘性-铜]（木盾）—— 免疫【一切电系伤害】。
         #   原稿 p2 木盾词条：`木盾　回　抵挡圈围的暴击，绝缘性-铜　[固有克制-①]　0　4`。
@@ -7798,6 +8410,25 @@ class Game:
         return [c for c in base
                 if c.field is not None and named_match_any(names, c.field.spec)]
 
+    def dream_cands(self, owner, viewer=None):
+        """【未发版】108 梦境菇 [入梦] 的候选 —— 存活对手里【有效防御 ∈ dream_p】的。
+
+        ★ 卡面："单体·判②，对一个目标（p∈[0,6]）附加[入梦]"；
+          p = 目标【当前有效防御】（_eff_fang，即 基础防 − 辅助防 P₁）。
+        ★ 声明期只按"此刻的有效防御"过滤候选；结算期 _resolve_dream 里再判一次
+          （中间可能有人被削防 / 破防 / 切成0防 / 挂了超防）—— 两道口径同一份。
+        """
+        spec = owner.field.spec
+        lo, hi = spec.dream_p
+        out = []
+        for c in self.others_alive(viewer or owner):
+            if c.field is None:
+                continue
+            eff = self._eff_fang(c.field, atk_spec=spec)
+            if lo <= eff <= hi:
+                out.append(c)
+        return out
+
     def devour_preview(self, attacker, defender):
         """【v0.21】预览：这一口吞得动吗？—— 只给界面显示用，不改动任何状态。
 
@@ -7824,6 +8455,10 @@ class Game:
                 and defender.spec.name not in a.ignore_plants):
             return False
         if a.attr in immune:
+            return False
+        # 【未发版】固有免判①/② —— 与 resolve_hit 同一道门（木盾 固有免判① 免疫食人花）
+        if not defender.inert and set(getattr(attacker.spec, "pan", ())) \
+                & set(getattr(d, "inherent_immune_pan", ())):
             return False
         # 【v0.23】超防闸门 —— 与 resolve_hit【同一个位置】（都排在"绕防/门槛"之前）。
         #   老版本把它摆在最后，等于"暴门槛先过、超防再拦"；现在提前，
@@ -8176,6 +8811,39 @@ class Game:
                    for c in cands],
             refs={"cands": cands},
             validate=lambda v: isinstance(v, int) and not isinstance(v, bool) and v in idxs)
+
+    def _q_dream(self, p, cands=None):
+        """【未发版】108 梦境菇：[入梦] 的目标题。
+
+        ★ 复用 "target" 题型（不新造 kind —— 新 kind 要同时补六端 + 脚本控制器）。
+          候选 = dream_cands(p)（有效防御 p∈[0,6] 的存活对手）；
+          own.hint 由植物自己给（世界规矩：话术由植物自己出，界面不复述）。
+        """
+        if cands is None:
+            cands = self.dream_cands(p)
+        idxs = {c.idx for c in cands}
+        spec = p.field.spec
+        lo, hi = spec.dream_p
+        return Question(
+            "target", p, self,
+            shot=0, shots=0,
+            own={"from": p.tag, "plant": spec.name,
+                 "hint": ("[入梦]：对一个有效防御 p∈[%d,%d] 的目标附加[入梦] —— "
+                          "拉进独立的 1v1 梦境战场（双方状态清空、生命不变、"
+                          "种子⌊÷4⌋；败者死亡，胜者回归）" % (lo, hi)),
+                 "proxy": ""},
+            cands=[{"idx": c.idx, "name": c.name, "name_tag": c.tag,
+                    "hp": c.hp_text(), "hp_units": c.hp,
+                    "plant": c.field.spec.name if c.field is not None else "（无）",
+                    "fang": c.field.fang if c.field is not None else 0,
+                    "seeds": c.seeds,
+                    "fang_eff": self._eff_fang(c.field, atk_spec=spec)
+                    if c.field is not None else 0,
+                    "devour": None}
+                   for c in cands],
+            refs={"cands": cands},
+            validate=lambda v: (isinstance(v, int) and not isinstance(v, bool)
+                                and v in idxs))
 
     def _proxy_label(self, p, by, what="你要攻击谁？", cond=False, verb="勾取"):
         """【v0.58】"替别人答"时给界面的一句说明；不代答就是空串。

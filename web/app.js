@@ -451,6 +451,7 @@ function updateMeChip() {
 
 function resetBoard() {
   lastHp = {};
+  document.body.removeAttribute('data-arena');   // 【未发版】新一局/新连接：退出梦境皮肤
   $('log').innerHTML = '';
   $('players').innerHTML = '';
   $('round-chip').textContent = '第 0 回合';
@@ -866,7 +867,20 @@ function esc(s) {
 /* ---------- 场面 ---------- */
 function renderBoard(st) {
   lastState = st;          // 【v0.36】存一份最近场面：setRingPick 要按它重画环
-  $('round-chip').textContent = '第 ' + st.round + ' 回合';
+  // 【未发版】[入梦]（108 梦境菇）：梦境子局的 state 带 arena="dream" →
+  //   整个界面切彩虹梦境皮肤（body[data-arena="dream"]，见 style.css 末尾）；
+  //   回到主局（state 不带 arena）自动恢复原皮肤。
+  //   ★ 外场玩家也收得到这份 state（引擎整场广播）→ 他们同样进梦境皮肤看战报。
+  //   ★【未发版】98 酒稞草：[酒稞草] 战场 state 带 arena="jiuke" ——
+  //     先复用同一套彩虹皮肤（用户 2026-12-29："4先复用彩色"），只把 chip 文案换成战场名。
+  const isDream = st.arena === 'dream' || st.arena === 'jiuke';
+  if (isDream) document.body.setAttribute('data-arena', 'dream');
+  else document.body.removeAttribute('data-arena');
+  $('round-chip').textContent = st.arena === 'jiuke'
+    ? '✦ [酒稞草]战场 · 第 ' + st.round + ' 回合'
+    : (isDream
+      ? '✦ 梦境 · 第 ' + st.round + ' 回合'
+      : '第 ' + st.round + ' 回合');
   const mine = st.players.find(p => p.idx === ME);
   if (mine) {
     if (MY_ALIVE && !mine.alive) {          // 这一回合我出局了
@@ -1180,6 +1194,8 @@ function showAsk(ev) {
   if (ev.kind === 'seed_heir') return renderSeedHeir(ev);
   // 【v0.51】161 生命之花：加血 / 复活【二选一】
   if (ev.kind === 'revive') return renderRevive(ev);
+  // 【未发版】98 酒稞草：[法则审判] 结算完立即二选一（① 种子×2 / ② +2）
+  if (ev.kind === 'law_pick') return renderLawPick(ev);
   setDeck('<div class="hint">未知的决策类型：' + ev.kind + '</div>');
 }
 
@@ -2272,6 +2288,28 @@ function renderRevive(ev) {
   });
 }
 
+function renderLawPick(ev) {
+  // 【未发版】98 酒稞草：[法则审判] 结算完【立即】二选一。
+  //   答案 = "double"（① 所拥有种子数×2）或 "grow"（② 现在 +2，下局结束回合再 +2）。
+  const own = ev.own || {};
+  const s = ev.seeds === undefined ? 0 : ev.seeds;
+  const g = ev.gain === undefined ? 2 : ev.gain;
+  let h = qfrom(own) + qproxy(own) +
+    '<div class="qtip">【' + esc(ev.plant || '酒稞草') +
+    '】[法则审判] 二选一 —— 只能选一个（现有 ' + blindVal(s) + ' 颗种子）：</div>' +
+    '<div class="qsub">选 ① 把自己现有的种子数<b>翻倍</b>；' +
+    '选 ② 现在 +' + g + ' 颗，下局结束回合再 +' + g + ' 颗。</div>';
+  h += '<div class="row" style="margin-top:8px">' +
+    '<button class="btn primary" id="law-double">(1) 所拥有种子数×2 → ' +
+    blindVal(s * 2) + ' 颗</button>' +
+    '</div><div class="row" style="margin-top:8px">' +
+    '<button class="btn" id="law-grow">(2) +' + g + ' 种子（下局结束回合再 +' + g + '）</button>' +
+    '</div>';
+  setDeck(h);
+  document.getElementById('law-double').onclick = () => answer('double');
+  document.getElementById('law-grow').onclick = () => answer('grow');
+}
+
 function renderSplash(ev) {
   // 【v0.27】溅射声明：与"散连击"同一款多选，区别是【可以一个都不选】。
   //   "两侧是谁"由服务端算好（存活环上目标的 index 相邻者，且不含你自己）——
@@ -2658,7 +2696,10 @@ function addLog(text) {
   const box = $('log');
   const d = document.createElement('div');
   d.textContent = text;
-  if (/损失|出局|击破|爆发|打穿|消除|互挡/.test(text)) d.className = 'dmg';
+  // 【未发版】[入梦]（108 梦境菇）：引擎给梦境子局的每条战报 / 场面都加了行首
+  //   "✦ "（多行块每个换行后也带 "✦ "）→ 整块铺成彩虹梦境样式（含外场玩家）。
+  if (/^✦/.test(text)) d.className = 'dream';
+  else if (/损失|出局|击破|爆发|打穿|消除|互挡/.test(text)) d.className = 'dmg';
   else if (/获得|获胜|回血/.test(text)) d.className = 'good';
   else if (/——|===|\*\*\*|阶段/.test(text)) d.className = 'sys';
   box.appendChild(d);

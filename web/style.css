@@ -1346,3 +1346,142 @@ details.adv > summary:hover { color: var(--text); }
 }
 .pick-tb .pick-art { background: var(--danger, #e05a5a); color: #fff; font-size: 9px; }
 .pick-tb .pick-cost { color: var(--danger, #e05a5a); }
+
+/* ======================================================================
+   【未发版】[入梦]（108 梦境菇）—— 彩虹梦境皮肤（整个界面，不只战报）
+   ----------------------------------------------------------------------
+   用户 2026-12-28："梦境不然用一个专门的彩虹色吧？" → "不止应该战报变色，
+   而是整个 UI？" → "全量吧，你做一版试试看，先 dev"。
+   · 引擎：梦境子局的每一条战报 / 场面都带行首 "✦ "；场面 state 带 arena="dream"。
+   · app.js：renderBoard 见 arena="dream" → body[data-arena="dream"]（退出即摘掉）；
+            addLog 见行首 "✦" → #log div.dream（彩虹块）。
+   · 配色：不用「纯饱和彩虹字」硬怼 —— 底色换夜梦紫，强调 / 描边 / 标题 / logo
+     走彩虹渐变；战报梦境块用浅彩虹渐变字 + 左侧粉紫描边。
+   · ★ 选择器带 body[data-arena="dream"]（比 [data-theme="..."] 更具体）——
+     默认墨绿 / slate / obsidian 三套皮肤下都能压过去；退出梦境自动还原。
+   · ★ prefers-reduced-motion: reduce → 停掉一切动画，只留静态彩虹。
+   ====================================================================== */
+body[data-arena="dream"] {
+  --bg: #140f24;
+  --panel: #1c1630;
+  --card: #241b3d;
+  --card-hi: #30234f;
+  --line: #463a6e;
+  --text: #f3e9ff;
+  --text-dim: #b9a7de;
+  --green: #ff9ad5;          /* 主强调：梦境粉 */
+  --green-dim: #c46bb5;
+  --canvas: #0d0918;
+  --input-bg: #171126;
+  --chip-bg: #221a3a;
+  --hover: #35285a;
+  --line-strong: #6a55a8;
+  --accent-contrast: #fff6ff;
+  --gold: #ffd66b;
+  --immune: #c39bff;
+  --shadow: 0 4px 18px rgba(120, 80, 220, .45);
+  /* 整页彩虹洗底：缓慢流动的七彩夜雾 */
+  background: linear-gradient(115deg,
+      rgba(255, 107, 157, .26), rgba(255, 196, 107, .20),
+      rgba(255, 246, 130, .14), rgba(107, 255, 181, .18),
+      rgba(107, 203, 255, .22), rgba(183, 139, 255, .26),
+      rgba(255, 107, 157, .26));
+  background-color: var(--bg);
+  background-size: 420% 420%;
+  animation: dream-wash 14s linear infinite;
+}
+@keyframes dream-wash {
+  0%   { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@keyframes dream-flow {
+  0%   { background-position: 0% 50%; }
+  100% { background-position: 300% 50%; }
+}
+@keyframes dream-spin { to { transform: rotate(360deg); } }
+
+/* 面板 / 卡片：夜梦紫边 + 淡彩虹光晕 */
+body[data-arena="dream"] .panel {
+  background: linear-gradient(160deg, rgba(36, 27, 61, .96), rgba(28, 22, 48, .96));
+  border-color: rgba(190, 150, 255, .48);
+  box-shadow: 0 0 0 1px rgba(255, 154, 213, .16), var(--shadow);
+}
+body[data-arena="dream"] .pcard {
+  border-color: rgba(190, 150, 255, .42);
+  background: linear-gradient(160deg, rgba(48, 35, 79, .92), rgba(36, 27, 61, .92));
+}
+body[data-arena="dream"] .pcard.me {
+  border-color: #ff9ad5;
+  box-shadow: 0 0 0 1px rgba(255, 154, 213, .45), 0 0 16px rgba(255, 154, 213, .28);
+}
+body[data-arena="dream"] .chip {
+  border-color: rgba(190, 150, 255, .5);
+  background: rgba(36, 27, 61, .85);
+}
+body[data-arena="dream"] #round-chip {
+  color: #ffe9ff; border-color: #ff9ad5;
+  box-shadow: 0 0 10px rgba(255, 154, 213, .35);
+}
+/* 顶栏：logo 转七彩光盘、标题走彩虹渐变字 */
+body[data-arena="dream"] .logo {
+  background: conic-gradient(from 0deg, #ff6b9d, #ffb86b, #ffe66d,
+      #6bffb5, #6bcbff, #b78bff, #ff6b9d);
+  animation: dream-spin 6s linear infinite;
+  box-shadow: 0 0 12px rgba(201, 164, 255, .65);
+}
+body[data-arena="dream"] #topbar h1 {
+  background-image: linear-gradient(90deg, #ff9ad5, #ffd66b, #9dffc4,
+      #8ad4ff, #c9a4ff, #ff9ad5);
+  background-size: 300% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  color: transparent;
+  animation: dream-flow 9s linear infinite;
+}
+/* 战报：梦境块（行首 "✦"）整块彩虹渐变字 + 左侧粉紫描边 + 柔光 */
+#log div.dream {
+  white-space: pre-wrap;
+  padding: 4px 9px;
+  border-left: 3px solid #c9a4ff;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(255, 107, 157, .10),
+      rgba(255, 196, 107, .07), rgba(107, 255, 181, .07),
+      rgba(107, 203, 255, .10), rgba(183, 139, 255, .14));
+  background-size: 300% 100%;
+  color: transparent;
+  background-image: linear-gradient(90deg, #ffb3d9, #ffe29a, #b9ffd6,
+      #a9dcff, #dcb8ff, #ffb3d9);
+  -webkit-background-clip: text; background-clip: text;
+  animation: dream-flow 12s linear infinite;
+  text-shadow: none;
+  filter: drop-shadow(0 0 4px rgba(201, 164, 255, .35));
+}
+/* 梦境里的按钮 / 可点目标：粉紫描边呼应 */
+body[data-arena="dream"] .btn,
+body[data-arena="dream"] .pick,
+body[data-arena="dream"] .tcard {
+  border-color: rgba(190, 150, 255, .45);
+}
+body[data-arena="dream"] .pick:hover:not(:disabled),
+body[data-arena="dream"] .tcard:hover:not(:disabled),
+body[data-arena="dream"] .btn:hover:not(:disabled) {
+  border-color: #ff9ad5;
+  box-shadow: 0 0 10px rgba(255, 154, 213, .35);
+}
+/* 梦境里的存活环：节点紫色描边 */
+body[data-arena="dream"] .ring-node {
+  border-color: rgba(190, 150, 255, .55);
+  background: rgba(36, 27, 61, .92);
+}
+body[data-arena="dream"] ::selection {
+  background: rgba(183, 139, 255, .55); color: #fff;
+}
+/* 减少动态：停掉全部动画（只留静态彩虹配色） */
+@media (prefers-reduced-motion: reduce) {
+  body[data-arena="dream"],
+  body[data-arena="dream"] .logo,
+  body[data-arena="dream"] #topbar h1,
+  #log div.dream {
+    animation: none !important;
+  }
+}

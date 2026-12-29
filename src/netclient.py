@@ -346,6 +346,11 @@ def _describe_ask(m, state=None, my_idx=None):
                      "自身加血 %s" % m.get("heal", "?"))
         for c in m.get("cands") or []:
             lines.append(_format_cand(c))
+    elif kind == "law_pick":
+        lines.append("  [法则审判] 二选一：\"double\"（种子×2，现有 %s → %s）"
+                     " 或 \"grow\"（现在 +%s、下局结束回合再 +%s）"
+                     % (m.get("seeds", 0), (m.get("seeds") or 0) * 2,
+                        m.get("gain", 2), m.get("gain", 2)))
     else:
         lines.append("  未知题型，请直接根据 raw 提交答案：")
         lines.append("  " + json.dumps(m, ensure_ascii=False))
@@ -634,7 +639,7 @@ _QFROM_KINDS = ("target", "targets", "burst_split", "charge", "absorb", "flash",
                 # 【v0.72】勾取者的"代答"扩到全部轮询 —— 这些题的 own 里
                 # 也带着"你勾取的 X 的【Y】：…"，命令行端同样要印出来。
                 "cut_target", "cut_mode", "cut_half", "cut_help",
-                "cat_split", "friend", "revive")
+                "cat_split", "friend", "revive", "law_pick")
 
 
 def _print_qfrom(m, own):
@@ -998,6 +1003,17 @@ def handle_ask(sock, m):
             send_answer({"mode": "revive", "target": cands[int(s) - 2]["idx"]})
         else:
             send_answer({"mode": "heal", "target": None})
+    elif kind == "law_pick":
+        # 【未发版】98 酒稞草：[法则审判] 二选一 → "double" / "grow"
+        own = m.get("own") or {}
+        _print_qfrom(m, own)
+        s = m.get("seeds", 0)
+        g = m.get("gain", 2)
+        print("【%s】[法则审判] 二选一（现有 %s 颗种子）：" % (m.get("plant", "酒稞草"), s))
+        print("  1. 所拥有种子数×2 → %s 颗" % (s * 2))
+        print("  2. +%s 颗种子（下局结束回合再 +%s 颗）" % (g, g))
+        sel = input("选 1 = 种子×2；选 2 = +2（回车 = 种子×2）：").strip()
+        send_answer("grow" if sel == "2" else "double")
     else:
         # 新增题型忘了补分支时的兜底：不能让服务端一直等一个永远不发的答案。
         print("【未知的决策类型：%s】" % kind)

@@ -1322,3 +1322,9 @@ class NoviceBotController(SyncController):
         if game.same_team(player, best) or seeds >= 3:
             return ("revive", best)
         return ("heal", None)
+
+    def choose_law_pick(self, game, player, payload):
+        """【未发版】98 酒稞草：[法则审判] 二选一。
+        ① 种子×2 vs ② 现在 +2 + 下局结束回合再 +2（共 +4）→ 种子≥4 选 ①，否则选 ②。"""
+        s = int(payload.get("seeds", 0) or 0)
+        return "double" if s * 2 >= s + 4 else "grow"
